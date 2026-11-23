@@ -151,13 +151,124 @@ async function ensureLocalAuthTable(env: WorkerEnv): Promise<void> {
   ).run();
 }
 
+const D1_SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS users_siswa (
+    id TEXT PRIMARY KEY,
+    nisn TEXT UNIQUE NOT NULL,
+    nama TEXT NOT NULL,
+    kelas TEXT NOT NULL,
+    password TEXT NOT NULL,
+    status_login INTEGER DEFAULT 0,
+    session_token TEXT,
+    updated_at INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS jadwal_ujian (
+    id TEXT PRIMARY KEY,
+    nama_ujian TEXT NOT NULL,
+    mapel TEXT NOT NULL,
+    kelas_target TEXT NOT NULL,
+    token TEXT NOT NULL,
+    durasi_menit INTEGER NOT NULL,
+    acak_soal INTEGER DEFAULT 1,
+    acak_opsi INTEGER DEFAULT 1,
+    status TEXT DEFAULT 'nonaktif' CHECK(status IN ('aktif','nonaktif','selesai')),
+    created_at INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS bank_soal (
+    id TEXT PRIMARY KEY,
+    id_ujian TEXT NOT NULL REFERENCES jadwal_ujian(id) ON DELETE CASCADE,
+    nomor INTEGER NOT NULL,
+    tipe_soal TEXT NOT NULL CHECK(tipe_soal IN ('PG','PGK','BS','MENJODOHKAN','URAIAN')),
+    konten_html TEXT NOT NULL,
+    gambar_url TEXT,
+    opsi_json TEXT,
+    kunci_json TEXT,
+    bobot REAL DEFAULT 1.0
+  )`,
+  `CREATE TABLE IF NOT EXISTS jawaban_siswa (
+    id TEXT PRIMARY KEY,
+    id_ujian TEXT NOT NULL,
+    nisn TEXT NOT NULL,
+    jawaban_json TEXT DEFAULT '{}',
+    ragu_json TEXT DEFAULT '{}',
+    sisa_waktu_detik INTEGER NOT NULL,
+    pelanggaran_tab INTEGER DEFAULT 0,
+    status_ujian TEXT DEFAULT 'berlangsung' CHECK(status_ujian IN ('berlangsung','terkunci','selesai')),
+    nilai_objektif REAL DEFAULT 0,
+    skor_uraian_json TEXT DEFAULT '{}',
+    nilai_akhir REAL DEFAULT 0,
+    last_sync INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS admins (
+    email TEXT PRIMARY KEY,
+    nama TEXT,
+    role TEXT DEFAULT 'proktor' CHECK(role IN ('super_admin','proktor')),
+    created_at INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS pengaturan_madrasah (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    nama_madrasah TEXT DEFAULT 'MTsN 3 Bombana',
+    tahun_ajaran TEXT DEFAULT '2026/2027',
+    logo_base64 TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_users_siswa_nisn ON users_siswa(nisn)`,
+  `CREATE INDEX IF NOT EXISTS idx_users_siswa_kelas ON users_siswa(kelas, nama)`,
+  `CREATE INDEX IF NOT EXISTS idx_users_siswa_session ON users_siswa(nisn, status_login)`,
+  `CREATE INDEX IF NOT EXISTS idx_jadwal_ujian_token_status ON jadwal_ujian(token, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_jadwal_ujian_status ON jadwal_ujian(status, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_bank_soal_ujian_nomor ON bank_soal(id_ujian, nomor)`,
+  `CREATE INDEX IF NOT EXISTS idx_bank_soal_ujian_tipe ON bank_soal(id_ujian, tipe_soal)`,
+  `CREATE INDEX IF NOT EXISTS idx_jawaban_ujian_status ON jawaban_siswa(id_ujian, status_ujian)`,
+  `CREATE INDEX IF NOT EXISTS idx_jawaban_ujian_nisn ON jawaban_siswa(id_ujian, nisn)`,
+  `CREATE INDEX IF NOT EXISTS idx_jawaban_nisn ON jawaban_siswa(nisn)`,
+  `INSERT OR IGNORE INTO pengaturan_madrasah (id, nama_madrasah, tahun_ajaran, logo_base64) VALUES (1, 'MTsN 3 Bombana', '2026/2027', '')`,
+];
+
+let schemaInitDone = false;
+
+async function ensureD1SchemaOnce(env: WorkerEnv): Promise<void> {
+  if (schemaInitDone) return;
+  await env.DB.batch(D1_SCHEMA_STATEMENTS.map((sql) => env.DB.prepare(sql)));
+  schemaInitDone = true;
+}
+
 export function createCbtApp() {
   const app = new Hono<{ Bindings: WorkerEnv; Variables: AppVariables }>();
+
+  // Verify D1 DB binding & auto-initialize schema once per Worker cold start
+  app.use('/api/*', async (c, next) => {
+    if (!c.env?.DB) {
+      return c.json(
+        {
+          error:
+            'Binding Cloudflare D1 "DB" belum terhubung. Pastikan [[d1_databases]] dengan binding = "DB" dan database_id yang benar sudah diatur di wrangler.toml atau Settings -> Bindings pada Cloudflare Dashboard.',
+          code: 'D1_BINDING_MISSING',
+        },
+        503
+      );
+    }
+    await ensureD1SchemaOnce(c.env);
+    await next();
+  });
 
   // Global error handler
   app.onError((err, c) => {
     console.error('CBT API Error:', err);
     return c.json({ error: 'Terjadi kesalahan pada server.' }, 500);
+  });
+
+  // Health & D1 connection diagnostic endpoint
+  app.get('/api/health', async (c) => {
+    const tables = await c.env.DB.prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users_siswa','jadwal_ujian','bank_soal','jawaban_siswa','admins','pengaturan_madrasah') ORDER BY name ASC`
+    ).all<{ name: string }>();
+    const list = (tables.results || []).map((r) => r.name);
+    return c.json({
+      ok: list.length === 6,
+      database_connected: true,
+      tables_ready: list.length,
+      tables: list,
+    });
   });
 
   // ==========================================================================

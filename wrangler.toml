@@ -1,5 +1,5 @@
 #:schema node_modules/wrangler/config-schema.json
-name = "cbt-mtsn3-bombana"
+name = "cbt-nurul-jamil"
 main = "worker/index.ts"
 compatibility_date = "2025-05-01"
 compatibility_flags = ["nodejs_compat"]
@@ -16,7 +16,7 @@ not_found_handling = "single-page-application"
 [[d1_databases]]
 binding = "DB"
 database_name = "cbt-mtsn3-bombana-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "175a6482-287c-4346-bdde-c7b75079a22f"
 
 # Opsional: Cloudflare R2 untuk media soal berukuran besar.
 # Jika R2 tidak diikat, sistem otomatis mengompresi gambar ke WebP/JPEG Base64 ringan di D1.
@@ -27,7 +27,7 @@ database_id = "00000000-0000-0000-0000-000000000000"
 # Variabel Lingkungan Publik / Non-Rahasia
 [vars]
 GOOGLE_CLIENT_ID = ""
-SUPER_ADMIN_EMAIL = "admin@mtsn3bombana.sch.id"
+SUPER_ADMIN_EMAIL = "ppdbaplikasi212@gmail.com"
 
 # ============================================================================
 # Rahasia Produksi (JANGAN ditulis di sini, atur lewat CLI Wrangler):

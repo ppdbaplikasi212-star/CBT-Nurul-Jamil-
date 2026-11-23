@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "cf:db:init": "wrangler d1 execute cbt-mtsn3-bombana-db --file=./schema.sql",
+    "cf:db:init": "wrangler d1 execute cbt-mtsn3-bombana-db --remote --file=schema.sql",
     "cf:deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {

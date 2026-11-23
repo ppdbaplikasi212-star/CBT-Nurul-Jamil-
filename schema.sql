@@ -4,7 +4,7 @@
 -- Dioptimalkan untuk 150-250 siswa serentak x 50 soal pada Cloudflare Free Tier
 -- ============================================================================
 
-PRAGMA foreign_keys = ON;
+-- Cloudflare D1 mengaktifkan foreign key secara bawaan (tidak memerlukan PRAGMA).
 
 -- 1. Tabel Peserta Ujian (Siswa)
 CREATE TABLE IF NOT EXISTS users_siswa (
