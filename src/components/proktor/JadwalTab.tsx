@@ -182,14 +182,14 @@ export const JadwalTab: React.FC<JadwalTabProps> = ({ jadwalList, onRefresh }) =
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700">
-                Kelas Target (contoh: IX, IX-A, atau SEMUA)
+                Tingkat / Kelas Target (misal: VII, VIII, IX, VII.1, atau SEMUA)
               </label>
               <input
                 type="text"
                 required
                 value={form.kelas_target}
                 onChange={(e) => setForm({ ...form, kelas_target: e.target.value })}
-                placeholder="IX"
+                placeholder="VII, VII.1, IX-A, atau SEMUA"
                 className="mt-1 h-10 w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-emerald-600 focus:outline-none"
               />
             </div>

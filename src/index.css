@@ -91,6 +91,26 @@
 }
 
 /* ============================================================================
+   Exam Anti-Cheat & Mobile Gesture Lock (Anti Pull-to-Refresh, Zoom, Long-Press)
+   ============================================================================ */
+.cbt-exam-locked {
+  overscroll-behavior: none;
+  overscroll-behavior-y: contain;
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.cbt-exam-locked input,
+.cbt-exam-locked textarea,
+.cbt-exam-locked select {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* ============================================================================
    A4 Print Stylesheet — Cetak Kartu Ujian Bersih Tanpa Navigasi
    ============================================================================ */
 @media print {

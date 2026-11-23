@@ -354,11 +354,11 @@ service cloud.firestore {
         && incoming().nisn == existing().nisn
         && incoming().createdAt == existing().createdAt
         && (
-          // Tier 1: Admin/Proktor (Unlock, Reset Device, Force Finish, Essay Grading)
+          // Tier 1: Admin/Proktor (Unlock, Reset Device, Top-Up Time, Force Finish, Essay Grading)
           (
             isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'ownerUid', 'pelanggaran_tab', 'status_ujian',
+              'ownerUid', 'pelanggaran_tab', 'status_ujian', 'sisa_waktu_detik',
               'nilai_objektif', 'skor_uraian', 'nilai_akhir', 'updatedAt'
             ])
           )

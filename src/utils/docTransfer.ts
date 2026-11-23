@@ -1,6 +1,13 @@
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
-import type { BankSoal, JadwalUjian, RekapNilaiRow, TipeSoal, UserSiswa } from '../types/cbt';
+import type {
+  AnalisisButirRow,
+  BankSoal,
+  JadwalUjian,
+  RekapNilaiRow,
+  TipeSoal,
+  UserSiswa,
+} from '../types/cbt';
 
 // ============================================================================
 // 1. TEMPLATE & IMPOR BANK SOAL EXCEL (.xlsx)
@@ -487,4 +494,42 @@ export function exportRekapNilaiExcel(
   XLSX.utils.book_append_sheet(wb, ws, 'Rekap_Nilai');
   const safeName = `${madrasahName}_${jadwal.mapel}`.replace(/[^a-zA-Z0-9_-]+/g, '_');
   XLSX.writeFile(wb, `Rekap_Nilai_${safeName}.xlsx`);
+}
+
+// ============================================================================
+// 5. EKSPOR ANALISIS BUTIR SOAL KE EXCEL (.xlsx)
+// ============================================================================
+export function exportAnalisisButirExcel(
+  jadwal: JadwalUjian,
+  rows: AnalisisButirRow[],
+  madrasahName: string
+) {
+  const data = rows.map((r) => ({
+    'No Soal': r.nomor,
+    'Tipe Soal': r.tipe_soal,
+    Bobot: r.bobot,
+    'Ringkasan Butir': r.ringkasan_soal,
+    'Total Peserta': r.total_peserta,
+    'Jumlah Menjawab': r.jumlah_menjawab,
+    'Jumlah Benar': r.jumlah_benar,
+    'Persentase Benar (%)': r.persen_benar,
+    'Tingkat Kesukaran': r.tingkat_kesukaran,
+  }));
+
+  const ws = XLSX.utils.json_to_sheet(data);
+  ws['!cols'] = [
+    { wch: 9 },
+    { wch: 14 },
+    { wch: 8 },
+    { wch: 52 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 18 },
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Analisis_Butir');
+  const safeName = `${madrasahName}_${jadwal.mapel}`.replace(/[^a-zA-Z0-9_-]+/g, '_');
+  XLSX.writeFile(wb, `Analisis_Butir_${safeName}.xlsx`);
 }

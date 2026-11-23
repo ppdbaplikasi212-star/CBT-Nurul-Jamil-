@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   bulkImportPeserta,
+  bulkResetPesertaLogin,
   deletePeserta,
   listPeserta,
   resetPesertaLogin,
@@ -34,6 +35,8 @@ export const PesertaTab: React.FC<PesertaTabProps> = ({ pengaturan }) => {
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [message, setMessage] = useState<string | null>(null);
+  const [confirmMassReset, setConfirmMassReset] = useState(false);
+  const [resettingMass, setResettingMass] = useState(false);
 
   // Print Card View State
   const [printMode, setPrintMode] = useState(false);
@@ -122,6 +125,31 @@ export const PesertaTab: React.FC<PesertaTabProps> = ({ pengaturan }) => {
       await loadPeserta();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Gagal mereset sesi login.');
+    }
+  };
+
+  const activeLoginCountInFilter = useMemo(
+    () => filteredPeserta.filter((p) => p.status_login === 1).length,
+    [filteredPeserta]
+  );
+
+  const handleBulkResetLogin = async () => {
+    setResettingMass(true);
+    setConfirmMassReset(false);
+    setMessage(null);
+    try {
+      const targetNisns = filteredPeserta.map((p) => p.nisn);
+      const count = await bulkResetPesertaLogin(targetNisns);
+      setMessage(
+        count > 0
+          ? `Berhasil melepas kunci perangkat untuk ${count} peserta secara massal.`
+          : 'Tidak ada sesi perangkat terkunci pada daftar peserta yang dipilih.'
+      );
+      await loadPeserta();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Gagal melakukan reset login massal.');
+    } finally {
+      setResettingMass(false);
     }
   };
 
@@ -460,18 +488,54 @@ export const PesertaTab: React.FC<PesertaTabProps> = ({ pengaturan }) => {
               className="h-9 w-full rounded-lg border border-slate-300 pl-9 pr-3 text-xs"
             />
           </div>
-          <select
-            value={kelasFilter}
-            onChange={(e) => setKelasFilter(e.target.value)}
-            className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium"
-          >
-            <option value="SEMUA">Semua Kelas ({peserta.length})</option>
-            {kelasList.map((k) => (
-              <option key={k} value={k}>
-                Kelas {k}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={kelasFilter}
+              onChange={(e) => {
+                setKelasFilter(e.target.value);
+                setConfirmMassReset(false);
+              }}
+              className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium"
+            >
+              <option value="SEMUA">Semua Kelas ({peserta.length})</option>
+              {kelasList.map((k) => (
+                <option key={k} value={k}>
+                  Kelas {k}
+                </option>
+              ))}
+            </select>
+
+            {confirmMassReset ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={resettingMass}
+                  onClick={() => void handleBulkResetLogin()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {resettingMass ? 'Mereset…' : `Konfirmasi Reset (${activeLoginCountInFilter})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmMassReset(false)}
+                  className="h-9 rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={resettingMass || activeLoginCountInFilter === 0}
+                onClick={() => setConfirmMassReset(true)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-45 whitespace-nowrap"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Login Massal ({activeLoginCountInFilter})
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="overflow-x-auto">

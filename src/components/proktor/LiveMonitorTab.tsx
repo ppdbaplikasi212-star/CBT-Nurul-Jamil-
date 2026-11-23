@@ -5,11 +5,13 @@ import {
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   Unlock,
 } from 'lucide-react';
 import {
+  allowRetakeStudentAttempt,
   forceFinishStudentAttempt,
   type LiveMonitorSnapshot,
   subscribeLiveMonitor,
@@ -43,6 +45,7 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
   const [statusFilter, setStatusFilter] = useState('SEMUA');
   const [search, setSearch] = useState('');
   const [busyNisn, setBusyNisn] = useState<string | null>(null);
+  const [confirmRetakeNisn, setConfirmRetakeNisn] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
@@ -93,10 +96,15 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
   const handleUnlock = async (row: MonitorRow) => {
     if (!selectedJadwalId) return;
     setBusyNisn(row.nisn);
+    setConfirmRetakeNisn(null);
     setFeedback(null);
     try {
-      await unlockAndResetStudentAttempt(selectedJadwalId, row.nisn);
-      setFeedback(`Kunci & sesi login ${row.nama} berhasil dibuka tanpa menghapus jawaban.`);
+      const { addedExtraMinutes } = await unlockAndResetStudentAttempt(selectedJadwalId, row.nisn);
+      setFeedback(
+        addedExtraMinutes > 0
+          ? `Kunci & sesi login ${row.nama} berhasil dibuka tanpa menghapus jawaban (+${addedExtraMinutes} menit tambahan otomatis).`
+          : `Kunci & sesi login ${row.nama} berhasil dibuka tanpa menghapus jawaban.`
+      );
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Gagal membuka kunci peserta.');
     } finally {
@@ -107,12 +115,30 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
   const handleForceFinish = async (row: MonitorRow) => {
     if (!selectedJadwalId) return;
     setBusyNisn(row.nisn);
+    setConfirmRetakeNisn(null);
     setFeedback(null);
     try {
       await forceFinishStudentAttempt(selectedJadwalId, row.nisn);
       setFeedback(`Ujian ${row.nama} berhasil diselesaikan paksa dan skor objektif dihitung.`);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Gagal menyelesaikan paksa.');
+    } finally {
+      setBusyNisn(null);
+    }
+  };
+
+  const handleRetake = async (row: MonitorRow) => {
+    if (!selectedJadwalId) return;
+    setBusyNisn(row.nisn);
+    setConfirmRetakeNisn(null);
+    setFeedback(null);
+    try {
+      await allowRetakeStudentAttempt(selectedJadwalId, row.nisn);
+      setFeedback(
+        `Ujian ulang diizinkan untuk ${row.nama}. Lembar jawaban lama dihapus dan sesi login dibuka kembali.`
+      );
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Gagal mereset ujian peserta.');
     } finally {
       setBusyNisn(null);
     }
@@ -326,7 +352,7 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-2">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                         {(row.status_ujian === 'terkunci' || row.status_login === 1) && (
                           <button
                             type="button"
@@ -335,7 +361,7 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
                             className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
                           >
                             <Unlock className="h-3.5 w-3.5" />
-                            Buka Kunci & Reset
+                            Buka Kunci & Lanjutkan
                           </button>
                         )}
                         {row.status_ujian !== 'selesai' && row.status_ujian !== 'belum_mulai' && (
@@ -348,6 +374,29 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
                             Paksa Selesai
                           </button>
                         )}
+                        {row.status_ujian !== 'belum_mulai' &&
+                          (confirmRetakeNisn === row.nisn ? (
+                            <button
+                              type="button"
+                              disabled={busyNisn === row.nisn}
+                              onClick={() => void handleRetake(row)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg bg-red-600 px-2.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              Hapus & Ulang?
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busyNisn === row.nisn}
+                              onClick={() => setConfirmRetakeNisn(row.nisn)}
+                              title="Hapus lembar jawaban & izinkan ujian ulang dari awal"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              Ujian Ulang
+                            </button>
+                          ))}
                       </div>
                     </td>
                   </tr>

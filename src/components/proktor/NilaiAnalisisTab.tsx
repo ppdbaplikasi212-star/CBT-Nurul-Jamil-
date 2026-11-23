@@ -14,7 +14,7 @@ import type {
   PengaturanMadrasah,
   RekapNilaiRow,
 } from '../../types/cbt';
-import { exportRekapNilaiExcel } from '../../utils/docTransfer';
+import { exportAnalisisButirExcel, exportRekapNilaiExcel } from '../../utils/docTransfer';
 import { AcademicText } from '../AcademicText';
 
 interface NilaiAnalisisTabProps {
@@ -362,11 +362,25 @@ export const NilaiAnalisisTab: React.FC<NilaiAnalisisTabProps> = ({ jadwalList, 
       {/* SUB-TAB 2: ANALISIS BUTIR SOAL */}
       {subTab === 'analisis' && (
         <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-            <h3 className="text-sm font-bold text-slate-900">Analisis Butir Soal</h3>
-            <span className="font-mono text-xs text-slate-500 tabular-nums">
-              Sampel: {analisisPeserta} peserta
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Analisis Butir Soal</h3>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                Sampel: {analisisPeserta} peserta
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={!selectedJadwal || analisisRows.length === 0}
+              onClick={() =>
+                selectedJadwal &&
+                exportAnalisisButirExcel(selectedJadwal, analisisRows, pengaturan.nama_madrasah)
+              }
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Ekspor Analisis (.xlsx)
+            </button>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-sm">

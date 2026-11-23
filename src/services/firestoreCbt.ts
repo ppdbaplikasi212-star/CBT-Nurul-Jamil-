@@ -222,17 +222,43 @@ function mapDocToUserSiswa(id: string, data: Record<string, unknown>): UserSiswa
 // ============================================================================
 // 1. Public Branding Config
 // ============================================================================
-export async function getPublicPengaturan(): Promise<PengaturanMadrasah> {
+const PENGATURAN_CACHE_KEY = 'cbt_pengaturan_cache_v1';
+const PENGATURAN_CACHE_TTL_MS = 30 * 60 * 1000; // 30 menit single-read cache
+
+export async function getPublicPengaturan(forceRefresh = false): Promise<PengaturanMadrasah> {
+  if (!forceRefresh) {
+    try {
+      const raw = sessionStorage.getItem(PENGATURAN_CACHE_KEY);
+      if (raw) {
+        const cached = JSON.parse(raw) as { ts: number; data: PengaturanMadrasah };
+        if (cached?.data && Date.now() - cached.ts < PENGATURAN_CACHE_TTL_MS) {
+          return cached.data;
+        }
+      }
+    } catch {
+      // ignore storage read error
+    }
+  }
+
   try {
     const snap = await getDoc(doc(db, 'pengaturan_madrasah', 'config'));
-    if (!snap.exists()) return DEFAULT_PENGATURAN;
-    const d = snap.data();
-    return {
-      id: 1,
-      nama_madrasah: String(d.nama_madrasah || DEFAULT_PENGATURAN.nama_madrasah),
-      tahun_ajaran: String(d.tahun_ajaran || DEFAULT_PENGATURAN.tahun_ajaran),
-      logo_base64: String(d.logo_base64 || ''),
-    };
+    const result: PengaturanMadrasah = !snap.exists()
+      ? DEFAULT_PENGATURAN
+      : {
+          id: 1,
+          nama_madrasah: String(snap.data().nama_madrasah || DEFAULT_PENGATURAN.nama_madrasah),
+          tahun_ajaran: String(snap.data().tahun_ajaran || DEFAULT_PENGATURAN.tahun_ajaran),
+          logo_base64: String(snap.data().logo_base64 || ''),
+        };
+    try {
+      sessionStorage.setItem(
+        PENGATURAN_CACHE_KEY,
+        JSON.stringify({ ts: Date.now(), data: result })
+      );
+    } catch {
+      // ignore storage quota error
+    }
+    return result;
   } catch {
     return DEFAULT_PENGATURAN;
   }
@@ -252,12 +278,21 @@ export async function updatePengaturanMadrasah(input: {
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'pengaturan_madrasah', 'config'), payload);
-    return {
+    const updated: PengaturanMadrasah = {
       id: 1,
       nama_madrasah: payload.nama_madrasah,
       tahun_ajaran: payload.tahun_ajaran,
       logo_base64: payload.logo_base64,
     };
+    try {
+      sessionStorage.setItem(
+        PENGATURAN_CACHE_KEY,
+        JSON.stringify({ ts: Date.now(), data: updated })
+      );
+    } catch {
+      // ignore
+    }
+    return updated;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -904,7 +939,7 @@ export async function getStudentAttemptStatus(
   jadwalId: string,
   nisn: string,
   uid: string
-): Promise<{ status_ujian: StatusUjian; pelanggaran_tab: number }> {
+): Promise<{ status_ujian: StatusUjian; pelanggaran_tab: number; sisa_waktu_detik: number }> {
   const attemptId = `${jadwalId}_${nisn}`;
   const attemptRef = doc(db, 'jawaban_siswa', attemptId);
   const snap = await getDoc(attemptRef);
@@ -925,6 +960,7 @@ export async function getStudentAttemptStatus(
   return {
     status_ujian: status,
     pelanggaran_tab: Number(d.pelanggaran_tab ?? 0),
+    sisa_waktu_detik: Number(d.sisa_waktu_detik ?? 0),
   };
 }
 
@@ -1474,6 +1510,52 @@ export async function resetPesertaLogin(nisn: string): Promise<void> {
   }
 }
 
+export async function bulkResetPesertaLogin(nisnList: string[]): Promise<number> {
+  if (nisnList.length === 0) return 0;
+  const targetSet = new Set(nisnList);
+  try {
+    // Load all active attempts once (single list query) to minimize reads
+    const attemptsSnap = await getDocs(collection(db, 'jawaban_siswa'));
+    const ops: Array<() => { ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
+
+    for (const nisn of nisnList) {
+      ops.push(() => ({
+        ref: doc(db, 'users_siswa', nisn),
+        data: { status_login: 0, updatedAt: serverTimestamp() },
+      }));
+    }
+
+    attemptsSnap.docs.forEach((d) => {
+      const data = d.data();
+      if (targetSet.has(String(data.nisn)) && data.status_ujian !== 'selesai') {
+        ops.push(() => ({
+          ref: d.ref,
+          data: {
+            ownerUid: '',
+            status_ujian: 'berlangsung',
+            pelanggaran_tab: 0,
+            updatedAt: serverTimestamp(),
+          },
+        }));
+      }
+    });
+
+    // Execute in chunks of 400 operations (Firestore batch limit = 500)
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const fn of ops.slice(i, i + 400)) {
+        const item = fn();
+        batch.update(item.ref, item.data);
+      }
+      await batch.commit();
+    }
+
+    return nisnList.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'users_siswa');
+  }
+}
+
 export async function deletePeserta(nisn: string): Promise<void> {
   try {
     const userRef = doc(db, 'users_siswa', nisn);
@@ -1635,17 +1717,28 @@ export function subscribeLiveMonitor(
   };
 }
 
-export async function unlockAndResetStudentAttempt(jadwalId: string, nisn: string): Promise<void> {
+export async function unlockAndResetStudentAttempt(
+  jadwalId: string,
+  nisn: string
+): Promise<{ addedExtraMinutes: number }> {
   const attemptId = `${jadwalId}_${nisn}`;
+  let addedExtraMinutes = 0;
   try {
     const batch = writeBatch(db);
     const attRef = doc(db, 'jawaban_siswa', attemptId);
     const attSnap = await getDoc(attRef);
     if (attSnap.exists()) {
+      const currentSisa = Number(attSnap.data().sisa_waktu_detik ?? 0);
+      // Automatically add extra time (+15 minutes) if remaining time ran out or is under 5 minutes
+      const nextSisa = currentSisa < 300 ? Math.max(currentSisa, 900) : currentSisa;
+      if (nextSisa > currentSisa) {
+        addedExtraMinutes = Math.round((nextSisa - currentSisa) / 60);
+      }
       batch.update(attRef, {
         ownerUid: '',
         status_ujian: 'berlangsung',
         pelanggaran_tab: 0,
+        sisa_waktu_detik: nextSisa,
         updatedAt: serverTimestamp(),
       });
     }
@@ -1658,8 +1751,28 @@ export async function unlockAndResetStudentAttempt(jadwalId: string, nisn: strin
       });
     }
     await batch.commit();
+    return { addedExtraMinutes };
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `jawaban_siswa/${attemptId}`);
+  }
+}
+
+export async function allowRetakeStudentAttempt(jadwalId: string, nisn: string): Promise<void> {
+  const attemptId = `${jadwalId}_${nisn}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'jawaban_siswa', attemptId));
+    const userRef = doc(db, 'users_siswa', nisn);
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      batch.update(userRef, {
+        status_login: 0,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `jawaban_siswa/${attemptId}`);
   }
 }
 

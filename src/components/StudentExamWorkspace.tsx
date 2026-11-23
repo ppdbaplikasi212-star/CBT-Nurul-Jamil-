@@ -8,8 +8,10 @@ import {
   Flag,
   Grid2X2,
   Lock,
+  Maximize2,
   RefreshCw,
   Send,
+  ShieldAlert,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -21,6 +23,7 @@ import {
 } from '../services/firestoreCbt';
 import type { BankSoal, JadwalUjian, PengaturanMadrasah, StatusUjian } from '../types/cbt';
 import { seededShuffle } from '../utils/prng';
+import { isFullscreenSupportedOnDevice, requestExamFullscreen } from './ExamConfirmPage';
 import { MadrasahLogo } from './MadrasahLogo';
 import { type FontScale, QuestionRenderer } from './QuestionRenderer';
 
@@ -37,6 +40,18 @@ interface StudentExamWorkspaceProps {
   isDemo?: boolean;
   onExit: () => void;
 }
+
+// ============================================================================
+// Firestore Ultra-Hemat Hybrid Write Quota Policy (Safe for 2 Mapel/Hari x 150-300+ Siswa)
+// - Every answer click saves INSTANTLY to localStorage (0 Firestore writes)
+// - Flushes to Firestore only every 8 answer changes OR every 120s ONLY when dirty
+// - Zero idle heartbeat writes (~8–10 writes/student/mapel = ~2,700 writes/day for 150 siswa x 2 mapel)
+// ============================================================================
+const SYNC_BATCH_CHANGES = 8;
+const SYNC_DIRTY_INTERVAL_MS = 120_000;
+const TAB_SWITCH_THRESHOLD_MS = 900; // >= 0.9s away from tab/app
+const ACCIDENTAL_BLUR_THRESHOLD_MS = 2200; // < 2.2s in-window blur ignored
+const FULLSCREEN_GRACE_SECONDS = 5;
 
 const TIPE_LABEL: Record<BankSoal['tipe_soal'], string> = {
   PG: 'Pilihan Ganda',
@@ -68,6 +83,12 @@ function formatTimer(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
+function isEditableFormElement(el: Element | null): boolean {
+  if (!el) return false;
+  const tag = el.tagName.toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
   pengaturan,
   siswa,
@@ -82,6 +103,7 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
   onExit,
 }) => {
   const draftStorageKey = `cbt_draft_${jadwal.id}_${siswa.nisn}`;
+  const supportsFullscreen = useMemo(() => isFullscreenSupportedOnDevice(), []);
 
   // Deterministically shuffle questions per student if jadwal.acak_soal = 1
   const orderedSoal = useMemo(() => {
@@ -91,7 +113,7 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     return [...soalList].sort((a, b) => a.nomor - b.nomor);
   }, [soalList, jadwal.acak_soal, jadwal.id, siswa.nisn]);
 
-  // Restore local draft merged with server state (drafts are non-sensitive answer caches, never tokens)
+  // Restore local draft merged with server state (zero data loss on reload/crash)
   const [jawaban, setJawaban] = useState<Record<string, unknown>>(() => {
     if (isDemo) return initialJawaban;
     try {
@@ -120,19 +142,42 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     return initialRagu;
   });
 
+  const [sisaDetik, setSisaDetik] = useState<number>(() => {
+    if (isDemo) return initialSisaDetik;
+    try {
+      const cached = localStorage.getItem(draftStorageKey);
+      if (cached) {
+        const parsed = JSON.parse(cached) as { sisaDetik?: number };
+        if (typeof parsed.sisaDetik === 'number' && parsed.sisaDetik > 0) {
+          return Math.min(initialSisaDetik, parsed.sisaDetik);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return initialSisaDetik;
+  });
+
   const [currentIdx, setCurrentIdx] = useState(0);
   const [fontScale, setFontScale] = useState<FontScale>('base');
-  const [sisaDetik, setSisaDetik] = useState(initialSisaDetik);
   const [pelanggaran, setPelanggaran] = useState(initialPelanggaran);
   const [statusUjian, setStatusUjian] = useState<StatusUjian>(initialStatus);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerFilter, setDrawerFilter] = useState<'semua' | 'belum' | 'ragu'>('semua');
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
   const [warningModal, setWarningModal] = useState<string | null>(null);
+  const [guardToast, setGuardToast] = useState<string | null>(null);
   const [confirmFinishOpen, setConfirmFinishOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [checkingUnlock, setCheckingUnlock] = useState(false);
+
+  // Fullscreen lock overlay state (with 5-second accidental exit grace timer)
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
+    supportsFullscreen ? Boolean(document.fullscreenElement) : true
+  );
+  const [fsGraceRemaining, setFsGraceRemaining] = useState<number>(0);
+
   const [finishedSummary, setFinishedSummary] = useState<{
     nilai_objektif?: number;
     nilai_akhir?: number;
@@ -141,10 +186,18 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     total_soal: number;
   } | null>(null);
 
-  // Refs for smart batch syncing (every 4 answer changes OR every 35 seconds)
+  // Refs for ultra-hemat dirty-only sync & smart anti-cheat filtering
   const changesSinceSyncRef = useRef(0);
   const pendingSyncRef = useRef(false);
+  const syncingRef = useRef(false);
   const lastViolationTsRef = useRef(0);
+  const fullscreenTransitionUntilRef = useRef(Date.now() + 2000);
+  const lastViewportResizeRef = useRef(0);
+  const lastFormFocusRef = useRef(0);
+  const hiddenTimerRef = useRef<number | null>(null);
+  const blurTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
   const latestStateRef = useRef({
     jawaban,
     ragu,
@@ -157,24 +210,67 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     latestStateRef.current = { jawaban, ragu, sisaDetik, pelanggaran, statusUjian };
   }, [jawaban, ragu, sisaDetik, pelanggaran, statusUjian]);
 
-  // Persist instant draft to localStorage on every answer/ragu change
+  const showGuardToast = useCallback((text: string) => {
+    setGuardToast(text);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setGuardToast(null);
+    }, 3000);
+  }, []);
+
+  // Persist instant draft to localStorage on every answer/ragu/time milestone (0 Firestore writes)
   useEffect(() => {
-    if (isDemo) return;
+    if (isDemo || statusUjian === 'selesai') return;
     try {
       localStorage.setItem(
         draftStorageKey,
-        JSON.stringify({ jawaban, ragu, updatedAt: Date.now() })
+        JSON.stringify({
+          jawaban,
+          ragu,
+          sisaDetik: latestStateRef.current.sisaDetik,
+          updatedAt: Date.now(),
+        })
       );
     } catch {
       // storage full fallback
     }
-  }, [jawaban, ragu, draftStorageKey, isDemo]);
+  }, [jawaban, ragu, draftStorageKey, isDemo, statusUjian]);
+
+  // Save remaining time to localStorage every 10 seconds locally (0 Firestore writes)
+  useEffect(() => {
+    if (isDemo || statusUjian !== 'berlangsung') return;
+    const id = window.setInterval(() => {
+      try {
+        const st = latestStateRef.current;
+        localStorage.setItem(
+          draftStorageKey,
+          JSON.stringify({
+            jawaban: st.jawaban,
+            ragu: st.ragu,
+            sisaDetik: st.sisaDetik,
+            updatedAt: Date.now(),
+          })
+        );
+      } catch {
+        // ignore
+      }
+    }, 10_000);
+    return () => window.clearInterval(id);
+  }, [draftStorageKey, isDemo, statusUjian]);
 
   const syncToServer = useCallback(
-    async (overrideStatus?: StatusUjian, overridePelanggaran?: number) => {
+    async (
+      overrideStatus?: StatusUjian,
+      overridePelanggaran?: number,
+      force = false
+    ) => {
       if (isDemo) return;
       const st = latestStateRef.current;
       if (st.statusUjian === 'selesai') return;
+      if (!force && changesSinceSyncRef.current === 0 && !pendingSyncRef.current) {
+        return; // Zero idle heartbeat writes!
+      }
+      if (syncingRef.current && !force) return;
 
       if (!navigator.onLine) {
         pendingSyncRef.current = true;
@@ -182,6 +278,7 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
         return;
       }
 
+      syncingRef.current = true;
       try {
         const res = await syncStudentExam({
           jadwalId: jadwal.id,
@@ -203,16 +300,18 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
       } catch {
         pendingSyncRef.current = true;
         if (!navigator.onLine) setIsOffline(true);
+      } finally {
+        syncingRef.current = false;
       }
     },
     [isDemo, jadwal.id, siswa.nisn]
   );
 
-  // Offline / Online listeners: flush queued sync when reconnected
+  // Offline / Online listeners: flush queued dirty sync when reconnected
   useEffect(() => {
     const handleOnline = () => {
       setIsOffline(false);
-      if (pendingSyncRef.current) {
+      if (pendingSyncRef.current || changesSinceSyncRef.current > 0) {
         void syncToServer();
       }
     };
@@ -225,30 +324,209 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     };
   }, [syncToServer]);
 
-  // Periodic batch sync every 35 seconds (Firestore write quota optimization)
+  // Dirty-only periodic safety flush every 120 seconds (zero writes if nothing changed!)
   useEffect(() => {
     if (isDemo || statusUjian !== 'berlangsung') return;
     const id = window.setInterval(() => {
       if (changesSinceSyncRef.current > 0 || pendingSyncRef.current) {
         void syncToServer();
-      } else {
-        // Light heartbeat sync to update remaining time
-        void syncToServer();
       }
-    }, 35_000);
+    }, SYNC_DIRTY_INTERVAL_MS);
     return () => window.clearInterval(id);
   }, [isDemo, statusUjian, syncToServer]);
 
-  // Submit exam (Server or Local Demo calculation)
+  // Best-effort flush on pagehide if there are unsaved changes
+  useEffect(() => {
+    if (isDemo || statusUjian !== 'berlangsung') return;
+    const handlePageHide = () => {
+      if (changesSinceSyncRef.current > 0 || pendingSyncRef.current) {
+        void syncToServer();
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, [isDemo, statusUjian, syncToServer]);
+
+  // ============================================================================
+  // Screen Wake Lock (Keep mobile screen awake while reading long questions)
+  // ============================================================================
+  useEffect(() => {
+    if (statusUjian !== 'berlangsung') return;
+    let wakeLock: { release: () => Promise<void> } | null = null;
+    let active = true;
+
+    const acquireWakeLock = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (nav.wakeLock && !document.hidden && active) {
+          wakeLock = await nav.wakeLock.request('screen');
+        }
+      } catch {
+        // Unsupported or battery saver active — fail silently
+      }
+    };
+
+    void acquireWakeLock();
+    const onVisibility = () => {
+      if (!document.hidden) void acquireWakeLock();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (wakeLock) {
+        void wakeLock.release().catch(() => {});
+      }
+    };
+  }, [statusUjian]);
+
+  // ============================================================================
+  // Fullscreen Lock + 5-Second Grace Period (Auto-fallback on iPhone Safari)
+  // ============================================================================
+  useEffect(() => {
+    if (!supportsFullscreen || statusUjian !== 'berlangsung') return;
+
+    const handleFsChange = () => {
+      fullscreenTransitionUntilRef.current = Date.now() + 1800;
+      const inFs = Boolean(document.fullscreenElement);
+      setIsFullscreen(inFs);
+      if (!inFs) {
+        setFsGraceRemaining(FULLSCREEN_GRACE_SECONDS);
+      } else {
+        setFsGraceRemaining(0);
+      }
+    };
+
+    // Check current fullscreen state immediately on mount
+    if (!document.fullscreenElement) {
+      setIsFullscreen(false);
+      setFsGraceRemaining(FULLSCREEN_GRACE_SECONDS);
+    }
+
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, [supportsFullscreen, statusUjian]);
+
+  // Countdown the 5-second grace timer when exited fullscreen
+  useEffect(() => {
+    if (!supportsFullscreen || isFullscreen || statusUjian !== 'berlangsung' || fsGraceRemaining <= 0) {
+      return;
+    }
+    const id = window.setTimeout(() => {
+      setFsGraceRemaining((s) => Math.max(0, s - 1));
+    }, 1000);
+    return () => window.clearTimeout(id);
+  }, [supportsFullscreen, isFullscreen, statusUjian, fsGraceRemaining]);
+
+  const handleReEnterFullscreen = async () => {
+    fullscreenTransitionUntilRef.current = Date.now() + 1800;
+    const ok = await requestExamFullscreen();
+    if (ok) {
+      setIsFullscreen(true);
+      setFsGraceRemaining(0);
+    }
+  };
+
+  // ============================================================================
+  // Back Button / Gesture Trap + Context Menu / Copy / Cheat Shortcut Block
+  // ============================================================================
+  useEffect(() => {
+    if (statusUjian !== 'berlangsung') return;
+
+    // Trap browser/Android back gesture
+    window.history.pushState({ cbtExamLock: true }, '', window.location.href);
+    const onPopState = () => {
+      window.history.pushState({ cbtExamLock: true }, '', window.location.href);
+      showGuardToast('Tombol Kembali dinonaktifkan selama ujian berlangsung.');
+    };
+
+    // Disable right-click / long-press context menu
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
+    // Disable copy/cut outside editable essay inputs
+    const onCopyCut = (e: ClipboardEvent) => {
+      if (!isEditableFormElement(document.activeElement)) {
+        e.preventDefault();
+        showGuardToast('Menyalin teks soal dinonaktifkan selama ujian.');
+      }
+    };
+
+    // Block DevTools & browser cheat shortcuts (F12, Ctrl/Cmd+C/U/P/S, Ctrl+Shift+I/J/C)
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      const mod = e.ctrlKey || e.metaKey;
+      const inEditable = isEditableFormElement(document.activeElement);
+
+      if (e.key === 'F12') {
+        e.preventDefault();
+        return;
+      }
+      if (mod && e.shiftKey && (key === 'i' || key === 'j' || key === 'c')) {
+        e.preventDefault();
+        return;
+      }
+      if (mod && (key === 'u' || key === 'p' || key === 's')) {
+        e.preventDefault();
+        return;
+      }
+      if (mod && (key === 'c' || key === 'x') && !inEditable) {
+        e.preventDefault();
+        showGuardToast('Menyalin teks soal dinonaktifkan selama ujian.');
+      }
+    };
+
+    // Track legitimate form/dropdown/keyboard interactions to prevent false-positive violations
+    const onFocusIn = (e: FocusEvent) => {
+      if (isEditableFormElement(e.target as Element)) {
+        lastFormFocusRef.current = Date.now();
+      }
+    };
+    const onViewportResize = () => {
+      lastViewportResizeRef.current = Date.now();
+    };
+
+    window.addEventListener('popstate', onPopState);
+    document.addEventListener('contextmenu', onContextMenu);
+    document.addEventListener('copy', onCopyCut);
+    document.addEventListener('cut', onCopyCut);
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('focusin', onFocusIn);
+    window.addEventListener('resize', onViewportResize);
+    window.visualViewport?.addEventListener('resize', onViewportResize);
+
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      document.removeEventListener('contextmenu', onContextMenu);
+      document.removeEventListener('copy', onCopyCut);
+      document.removeEventListener('cut', onCopyCut);
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('focusin', onFocusIn);
+      window.removeEventListener('resize', onViewportResize);
+      window.visualViewport?.removeEventListener('resize', onViewportResize);
+    };
+  }, [statusUjian, showGuardToast]);
+
+  // ============================================================================
+  // Submit Exam (Firestore or Local Demo Calculation)
+  // ============================================================================
   const handleSubmitExam = useCallback(async () => {
     if (submitting) return;
     setSubmitting(true);
     setConfirmFinishOpen(false);
 
+    // Exit fullscreen cleanly on submission
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+
     const st = latestStateRef.current;
 
     if (isDemo) {
-      // Calculate local objective score for demo mode
       let maxB = 0;
       let earnedObj = 0;
       let terjawab = 0;
@@ -309,6 +587,8 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
         soalList: orderedSoal,
       });
       localStorage.removeItem(draftStorageKey);
+      changesSinceSyncRef.current = 0;
+      pendingSyncRef.current = false;
       setStatusUjian('selesai');
       setFinishedSummary(res);
     } catch (err) {
@@ -322,7 +602,7 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     }
   }, [submitting, isDemo, orderedSoal, draftStorageKey, jadwal.id, siswa.nisn]);
 
-  // Real-time countdown timer (drift-corrected 1s tick, auto-submit at 00:00)
+  // Real-time countdown timer (1s tick, auto-submit at 00:00)
   useEffect(() => {
     if (statusUjian !== 'berlangsung') return;
     const id = window.setInterval(() => {
@@ -338,14 +618,19 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     return () => window.clearInterval(id);
   }, [statusUjian, handleSubmitExam]);
 
-  // Anti-cheat tab/focus monitoring (visibilitychange & window.blur)
+  // ============================================================================
+  // Smart Anti-Cheat Violation Filter (Anti Salah Sentuh HP)
+  // - Tab/App switch (>= 0.9s hidden) -> violation
+  // - In-window blur (>= 2.2s unfocused) ignoring select/keyboard/fullscreen -> violation
+  // - Violations 1 & 2 -> warning modal; Violation 3 -> auto-lock until Proktor unlocks
+  // ============================================================================
   useEffect(() => {
     if (statusUjian !== 'berlangsung') return;
 
     const recordViolation = () => {
       const now = Date.now();
-      // Debounce 2.5s so visibilitychange + blur don't double-count the same switch
-      if (now - lastViolationTsRef.current < 2500) return;
+      // Cooldown 3 seconds so visibilitychange + blur never double-count the same event
+      if (now - lastViolationTsRef.current < 3000) return;
       lastViolationTsRef.current = now;
 
       setPelanggaran((prev) => {
@@ -353,34 +638,82 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
         if (next >= 3) {
           setStatusUjian('terkunci');
           setWarningModal(null);
-          void syncToServer('terkunci', next);
+          void syncToServer('terkunci', next, true);
         } else {
           setWarningModal(
-            `Peringatan Pelanggaran ${next} dari 3: Anda terdeteksi meninggalkan layar ujian. Jika mencapai 3 kali pelanggaran, ujian akan terkunci otomatis.`
+            `Peringatan Pelanggaran ${next} dari 3: Anda terdeteksi berpindah tab atau meninggalkan layar ujian. Jika mencapai 3 kali pelanggaran, ujian akan terkunci otomatis.`
           );
-          void syncToServer('berlangsung', next);
+          void syncToServer('berlangsung', next, true);
         }
         return next;
       });
     };
 
-    const onVisibility = () => {
-      if (document.hidden) recordViolation();
+    const clearPendingTimers = () => {
+      if (hiddenTimerRef.current) {
+        window.clearTimeout(hiddenTimerRef.current);
+        hiddenTimerRef.current = null;
+      }
+      if (blurTimerRef.current) {
+        window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
     };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        // Ignore if inside fullscreen transition window
+        if (Date.now() < fullscreenTransitionUntilRef.current) return;
+        if (hiddenTimerRef.current) window.clearTimeout(hiddenTimerRef.current);
+        hiddenTimerRef.current = window.setTimeout(() => {
+          if (document.hidden) {
+            recordViolation();
+          }
+        }, TAB_SWITCH_THRESHOLD_MS);
+      } else {
+        clearPendingTimers();
+      }
+    };
+
     const onBlur = () => {
-      // Ignore blur caused by clicking inside native form elements inside the window
-      window.setTimeout(() => {
-        if (!document.hasFocus()) {
+      const now = Date.now();
+      // Ignore legitimate dropdown/keyboard/fullscreen interactions
+      if (
+        now < fullscreenTransitionUntilRef.current ||
+        now - lastViewportResizeRef.current < 1500 ||
+        now - lastFormFocusRef.current < 1500 ||
+        isEditableFormElement(document.activeElement)
+      ) {
+        return;
+      }
+
+      if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = window.setTimeout(() => {
+        const checkNow = Date.now();
+        if (
+          !document.hasFocus() &&
+          !document.hidden &&
+          checkNow >= fullscreenTransitionUntilRef.current &&
+          checkNow - lastViewportResizeRef.current >= 1500 &&
+          !isEditableFormElement(document.activeElement)
+        ) {
           recordViolation();
         }
-      }, 150);
+      }, ACCIDENTAL_BLUR_THRESHOLD_MS);
+    };
+
+    const onFocus = () => {
+      clearPendingTimers();
     };
 
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
     return () => {
+      clearPendingTimers();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
     };
   }, [statusUjian, syncToServer]);
 
@@ -390,11 +723,11 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     if (!currentSoal || statusUjian !== 'berlangsung') return;
     setJawaban((prev) => ({ ...prev, [currentSoal.id]: val }));
     changesSinceSyncRef.current += 1;
-    // Batch sync every 4 answer changes
-    if (changesSinceSyncRef.current >= 4) {
+    // Ultra-hemat Firestore batching: sync every 8 answer changes
+    if (changesSinceSyncRef.current >= SYNC_BATCH_CHANGES) {
       window.setTimeout(() => {
         void syncToServer();
-      }, 50);
+      }, 80);
     }
   };
 
@@ -408,6 +741,7 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     if (isDemo) {
       setPelanggaran(0);
       setStatusUjian('berlangsung');
+      if (supportsFullscreen) void handleReEnterFullscreen();
       return;
     }
     setCheckingUnlock(true);
@@ -416,7 +750,11 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
       const res = await getStudentAttemptStatus(jadwal.id, siswa.nisn, uid);
       if (res.status_ujian === 'berlangsung') {
         setPelanggaran(res.pelanggaran_tab || 0);
+        if (res.sisa_waktu_detik > sisaDetik) {
+          setSisaDetik(res.sisa_waktu_detik);
+        }
         setStatusUjian('berlangsung');
+        if (supportsFullscreen) void handleReEnterFullscreen();
       } else if (res.status_ujian === 'selesai') {
         setStatusUjian('selesai');
       }
@@ -466,8 +804,8 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
             </p>
           </div>
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 text-left">
-            Silakan lapor kepada <strong>Proktor ruangan</strong> agar membuka kunci ujian dan
-            mereset sesi login Anda pada menu Ruang Proktor Live.
+            Silakan lapor kepada <strong>Proktor ruangan</strong> agar membuka kunci ujian (dan
+            menambah waktu bila perlu) pada menu Ruang Proktor Live.
           </div>
           <div className="flex flex-col gap-2.5">
             <button
@@ -571,10 +909,11 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
 
   const isUrgent = sisaDetik < 300;
   const shuffleSeed = jadwal.acak_opsi === 1 ? `${siswa.nisn}:${jadwal.id}` : null;
+  const showFullscreenOverlay = supportsFullscreen && !isFullscreen;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
-      {/* Compact Sticky Exam Top Bar (<= 15% mobile viewport height) */}
+    <div className="cbt-exam-locked min-h-screen bg-[#F8FAFC] flex flex-col">
+      {/* Compact Sticky Exam Top Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3 py-2.5 sm:px-6">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -615,6 +954,13 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
           </div>
         </div>
       </header>
+
+      {/* Non-punitive guard toast (Back button / copy block feedback) */}
+      {guardToast && (
+        <div className="bg-slate-900 px-4 py-2 text-center text-xs font-medium text-white">
+          {guardToast}
+        </div>
+      )}
 
       {/* Offline banner only when genuinely offline */}
       {isOffline && !isDemo && (
@@ -816,9 +1162,40 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
         </aside>
       </div>
 
+      {/* Mandatory Fullscreen Dark Overlay (when exited fullscreen on supported devices) */}
+      {showFullscreenOverlay && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 p-5 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-7 text-center text-white space-y-5">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
+              <ShieldAlert className="h-7 w-7" />
+            </div>
+            <div className="space-y-2">
+              <h2 className="text-lg font-bold">Mode Layar Penuh Wajib Aktif</h2>
+              <p className="text-xs leading-relaxed text-slate-300">
+                Soal ujian ditutup sementara karena layar keluar dari mode penuh. Aktifkan kembali
+                layar penuh untuk melanjutkan pengerjaan soal.
+              </p>
+              {fsGraceRemaining > 0 && (
+                <p className="font-mono text-xs font-semibold text-amber-400 tabular-nums">
+                  Masa tenggang salah sentuh: {fsGraceRemaining} detik
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleReEnterFullscreen()}
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-500"
+            >
+              <Maximize2 className="h-4 w-4" />
+              Aktifkan Layar Penuh Kembali
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Mobile Slide-Over Question Drawer */}
       {drawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/50 lg:hidden">
+        <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/50 lg:hidden">
           <div className="flex h-full w-80 max-w-[85vw] flex-col bg-white p-5">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
@@ -921,7 +1298,12 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setWarningModal(null)}
+              onClick={() => {
+                setWarningModal(null);
+                if (supportsFullscreen && !document.fullscreenElement) {
+                  void handleReEnterFullscreen();
+                }
+              }}
               className="h-11 w-full rounded-xl bg-amber-600 text-sm font-semibold text-white hover:bg-amber-700"
             >
               Saya Mengerti & Lanjutkan Ujian

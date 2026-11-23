@@ -193,15 +193,15 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
         <section className="lg:col-span-6 space-y-6">
           <div className="space-y-3">
             <p className="text-xs font-semibold text-emerald-700">
-              Asesmen Madrasah · Tahun Ajaran {pengaturan.tahun_ajaran}
+              Kementerian Agama RI · Tahun Pelajaran {pengaturan.tahun_ajaran}
             </p>
             <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl [text-wrap:balance]">
-              Sistem Computer-Based Testing {pengaturan.nama_madrasah}
+              Sistem CBT Asesmen Madrasah Terpadu — {pengaturan.nama_madrasah}
             </h1>
             <p className="max-w-xl text-base leading-relaxed text-slate-600">
-              Platform asesmen digital standar AKMI berbasis Firebase Firestore dengan lima tipe
-              soal, perenderan rumus matematika KaTeX, naskah Arab RTL, penyimpanan jawaban luring
-              otomatis, dan pengawasan proktor secara real-time.
+              Platform asesmen digital standar AKMI responsif Mobile-First dengan 5 tipe soal,
+              rumus KaTeX, naskah Arab RTL, penguncian layar penuh anti salah sentuh HP, serta
+              auto-save hibrida hemat kuota Firestore.
             </p>
           </div>
 
@@ -209,19 +209,21 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
             <div>
               <div className="font-mono text-lg font-bold text-emerald-700 tabular-nums">5 Tipe</div>
               <div className="mt-0.5 text-xs text-slate-600">
-                PG, PGK, Benar/Salah, Menjodohkan & Uraian
+                PG, PGK, Benar/Salah, Menjodohkan & Isian/Uraian
               </div>
             </div>
             <div>
-              <div className="font-mono text-lg font-bold text-amber-600 tabular-nums">1 : 1</div>
+              <div className="font-mono text-lg font-bold text-amber-600 tabular-nums">
+                Fullscreen
+              </div>
               <div className="mt-0.5 text-xs text-slate-600">
-                Kunci sesi perangkat & deteksi pindah tab
+                Kunci 1 perangkat, layar penuh & anti salah sentuh HP
               </div>
             </div>
             <div>
               <div className="font-mono text-lg font-bold text-slate-900 tabular-nums">KaTeX · RTL</div>
               <div className="mt-0.5 text-xs text-slate-600">
-                Rumus sains presisi & font Arab Amiri
+                Rumus sains presisi, Arab Amiri & hemat kuota 2 mapel/hari
               </div>
             </div>
           </div>
@@ -530,9 +532,10 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
       <footer className="border-t border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-slate-500 sm:px-6">
           <span>
-            {pengaturan.nama_madrasah} · Asesmen Madrasah {pengaturan.tahun_ajaran}
+            {pengaturan.nama_madrasah} · Kementerian Agama RI · Tahun Pelajaran{' '}
+            {pengaturan.tahun_ajaran}
           </span>
-          <span>Computer-Based Testing (CBT) · Firebase Firestore</span>
+          <span>Sistem CBT Asesmen Madrasah Terpadu · Firebase Firestore</span>
         </div>
       </footer>
     </div>

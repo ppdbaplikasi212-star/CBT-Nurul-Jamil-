@@ -1,5 +1,13 @@
 import React from 'react';
-import { AlertTriangle, ArrowRight, Clock, FileText, LogOut, ShieldCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Clock,
+  FileText,
+  LogOut,
+  Maximize2,
+  ShieldCheck,
+} from 'lucide-react';
 import type { JadwalUjian, PengaturanMadrasah } from '../types/cbt';
 import { MadrasahLogo } from './MadrasahLogo';
 
@@ -14,6 +22,37 @@ interface ExamConfirmPageProps {
   onCancel: () => void;
 }
 
+export function isFullscreenSupportedOnDevice(): boolean {
+  if (typeof document === 'undefined' || typeof navigator === 'undefined') return false;
+  // iPhone/iPod Safari does not support Element.requestFullscreen reliably — auto-fallback safely
+  if (/iPhone|iPod/i.test(navigator.userAgent)) return false;
+  const el = document.documentElement as HTMLElement & {
+    webkitRequestFullscreen?: () => Promise<void> | void;
+  };
+  return typeof el.requestFullscreen === 'function' || typeof el.webkitRequestFullscreen === 'function';
+}
+
+export async function requestExamFullscreen(): Promise<boolean> {
+  if (!isFullscreenSupportedOnDevice()) return false;
+  try {
+    const el = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (document.fullscreenElement) return true;
+    if (typeof el.requestFullscreen === 'function') {
+      await el.requestFullscreen();
+      return true;
+    }
+    if (typeof el.webkitRequestFullscreen === 'function') {
+      await el.webkitRequestFullscreen();
+      return true;
+    }
+  } catch {
+    // Graceful fallback if browser declines fullscreen
+  }
+  return false;
+}
+
 export const ExamConfirmPage: React.FC<ExamConfirmPageProps> = ({
   pengaturan,
   siswa,
@@ -25,6 +64,14 @@ export const ExamConfirmPage: React.FC<ExamConfirmPageProps> = ({
   onCancel,
 }) => {
   const menitTersisa = Math.ceil(sisaWaktuDetik / 60);
+  const canFullscreen = isFullscreenSupportedOnDevice();
+
+  const handleStartWithFullscreen = () => {
+    if (canFullscreen) {
+      void requestExamFullscreen();
+    }
+    onStart();
+  };
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
@@ -32,9 +79,14 @@ export const ExamConfirmPage: React.FC<ExamConfirmPageProps> = ({
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
             <MadrasahLogo logoBase64={pengaturan.logo_base64} size={36} />
-            <span className="truncate text-base font-bold tracking-tight text-slate-900">
-              {pengaturan.nama_madrasah}
-            </span>
+            <div className="min-w-0">
+              <div className="truncate text-base font-bold tracking-tight text-slate-900">
+                {pengaturan.nama_madrasah}
+              </div>
+              <div className="truncate text-[11px] text-slate-500">
+                Kementerian Agama RI · CBT Asesmen Madrasah Terpadu
+              </div>
+            </div>
           </div>
           <button
             type="button"
@@ -52,7 +104,9 @@ export const ExamConfirmPage: React.FC<ExamConfirmPageProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-6">
             <div>
               <p className="text-xs font-semibold text-emerald-700">
-                {isDemo ? 'Mode Simulasi Lokal' : `Asesmen Madrasah · Tahun Ajaran ${pengaturan.tahun_ajaran}`}
+                {isDemo
+                  ? 'Mode Simulasi Lokal'
+                  : `Asesmen Madrasah · Tahun Pelajaran ${pengaturan.tahun_ajaran}`}
               </p>
               <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
                 Konfirmasi Data Peserta & Tes
@@ -111,15 +165,21 @@ export const ExamConfirmPage: React.FC<ExamConfirmPageProps> = ({
             <div className="flex items-start gap-3">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
               <div className="space-y-1.5 text-sm text-slate-700">
-                <p className="font-semibold text-slate-900">Tata Tertib Ujian Berbasis Komputer</p>
+                <p className="font-semibold text-slate-900">
+                  Tata Tertib & Penguncian Layar Ujian CBT
+                </p>
                 <ul className="list-disc space-y-1 pl-4 text-xs sm:text-sm text-slate-700">
-                  <li>Dilarang berpindah tab, membuka aplikasi lain, atau keluar dari jendela ujian.</li>
                   <li>
-                    Sistem mencatat pelanggaran fokus secara otomatis. Pada pelanggaran ke-3, ujian
-                    akan <strong>terkunci otomatis</strong> dan hanya dapat dibuka oleh Proktor.
+                    Ujian berlangsung dalam <strong>Mode Layar Penuh (Fullscreen)</strong> terkunci;
+                    tombol Kembali, salin teks, dan klik kanan dinonaktifkan selama tes.
                   </li>
                   <li>
-                    Jawaban tersimpan otomatis di perangkat dan disinkronkan secara berkala ke server.
+                    Dilarang berpindah tab atau membuka aplikasi lain. Pada pelanggaran ke-3, ujian
+                    akan <strong>terkunci otomatis</strong> hingga dibuka oleh Proktor ruangan.
+                  </li>
+                  <li>
+                    Jawaban otomatis tersimpan instan di perangkat dan disinkronkan hemat kuota ke
+                    server Firestore.
                   </li>
                 </ul>
               </div>
@@ -134,10 +194,11 @@ export const ExamConfirmPage: React.FC<ExamConfirmPageProps> = ({
             </div>
             <button
               type="button"
-              onClick={onStart}
+              onClick={handleStartWithFullscreen}
               className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-emerald-600 whitespace-nowrap"
             >
-              Mulai Mengerjakan
+              {canFullscreen && <Maximize2 className="h-4 w-4" />}
+              {canFullscreen ? 'Mulai Mengerjakan (Layar Penuh)' : 'Mulai Mengerjakan'}
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>

@@ -274,31 +274,35 @@ export const PengaturanProktorTab: React.FC<PengaturanProktorTabProps> = ({
       {/* 3. Firebase Firestore Architecture & Quota Summary */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
         <h3 className="text-sm font-bold text-slate-900">
-          Arsitektur & Efisiensi Database Firebase Firestore
+          Arsitektur Hemat Kuota Firebase Firestore (Aman 2 Mapel/Hari)
         </h3>
         <div className="grid grid-cols-1 gap-4 text-xs text-slate-600 sm:grid-cols-3">
           <div>
-            <div className="font-semibold text-slate-900">1 Dokumen Paket Soal (Tanpa Kunci)</div>
+            <div className="font-semibold text-slate-900">1-Read Paket Soal & Cache 30 Menit</div>
             <p className="mt-1">
-              Seluruh butir soal ujian dipublikasikan ke{' '}
-              <code className="font-mono">paket_soal_publik</code> tanpa kunci jawaban sehingga
-              siswa hanya membutuhkan 1 operasi baca saat memulai tes.
+              Seluruh butir soal dipublikasikan ke{' '}
+              <code className="font-mono">paket_soal_publik</code> tanpa kunci jawaban (1 operasi
+              baca per ujian) dan identitas madrasah disimpan di cache sesi 30 menit.
             </p>
           </div>
           <div>
-            <div className="font-semibold text-slate-900">Batch Sinkronisasi & Luring</div>
+            <div className="font-semibold text-slate-900">
+              Auto-Save Hibrida (~8–10 Write/Siswa/Mapel)
+            </div>
             <p className="mt-1">
-              Jawaban peserta disinkronkan tiap 4 perubahan atau 35 detik dengan cadangan{' '}
-              <code className="font-mono">localStorage</code> agar hemat kuota tulis Firestore dan
-              aman saat sinyal terputus.
+              Jawaban tersimpan instan di <code className="font-mono">localStorage</code> dan
+              disinkronkan ke Firestore hanya tiap 8 perubahan atau 120 detik saat ada perubahan
+              (0 idle heartbeat). Untuk 150 siswa &times; 2 mapel/hari hanya memakai ~2.700 write
+              (aman di bawah batas 20.000 write/hari Spark).
             </p>
           </div>
           <div>
             <div className="font-semibold text-slate-900">Pengawasan Real-Time & Kunci 1:1</div>
             <p className="mt-1">
               Ruang Proktor Live memantau status siswa secara langsung via{' '}
-              <code className="font-mono">onSnapshot</code> dan menegakkan kunci perangkat 1 akun
-              di lapisan <code className="font-mono">firestore.rules</code>.
+              <code className="font-mono">onSnapshot</code>, menegakkan kunci perangkat 1 akun di{' '}
+              <code className="font-mono">firestore.rules</code>, serta mendukung Buka Kunci (+15
+              menit otomatis) dan Ujian Ulang.
             </p>
           </div>
         </div>

@@ -9,12 +9,35 @@ export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T
   }
 }
 
+function normalizeGradeToken(raw: string): { grade: string; rombel: string } | null {
+  const clean = raw.trim().toUpperCase();
+  if (!clean) return null;
+  // Match leading Roman (IX, VIII, VII, XII, XI, X) or Arabic (7, 8, 9, 10, 11, 12) grade + optional rombel
+  const m = /^(VIII|VII|IX|XII|XI|X|12|11|10|9|8|7)(.*)$/.exec(clean);
+  if (!m) return null;
+  const romanToNum: Record<string, string> = {
+    VII: '7',
+    VIII: '8',
+    IX: '9',
+    X: '10',
+    XI: '11',
+    XII: '12',
+  };
+  const grade = romanToNum[m[1]] || m[1];
+  const rawSuffix = m[2].replace(/^[\s.\-_]+/, '').trim();
+  // Strip any inner punctuation/spaces from rombel suffix for canonical comparison (e.g. "VII.1" == "7-1" == "7.1")
+  const rombel = rawSuffix.replace(/[\s.\-_]+/g, '');
+  return { grade, rombel };
+}
+
 export function kelasMatchesTarget(siswaKelas: string, kelasTarget: string): boolean {
   const k = siswaKelas.trim().toUpperCase();
   const targetRaw = kelasTarget.trim().toUpperCase();
   if (!targetRaw || targetRaw === 'SEMUA' || targetRaw === 'ALL' || targetRaw === '*') {
     return true;
   }
+
+  const studentParsed = normalizeGradeToken(k);
   const targets = targetRaw
     .split(',')
     .map((t) => t.trim())
@@ -22,11 +45,13 @@ export function kelasMatchesTarget(siswaKelas: string, kelasTarget: string): boo
 
   return targets.some((t) => {
     if (k === t) return true;
-    if (k.startsWith(t) && (k.length === t.length || /^[-.\s0-9A-Z]/.test(k.slice(t.length)))) {
-      if (t === 'I' && k.startsWith('IX')) return false;
-      if (t === 'VII' && k.startsWith('VIII')) return false;
-      const remainder = k.slice(t.length);
-      if (remainder === '' || /^[-.\s]/.test(remainder)) return true;
+    const targetParsed = normalizeGradeToken(t);
+    if (studentParsed && targetParsed) {
+      if (studentParsed.grade !== targetParsed.grade) return false;
+      // Target is a grade-level (e.g., "VII" or "7") -> matches ALL rombels in that grade (VII.1, VII-A, 7A, etc.)
+      if (targetParsed.rombel === '') return true;
+      // Target is a specific rombel (e.g., "VII.1" or "7A") -> match exact rombel only
+      return studentParsed.rombel === targetParsed.rombel;
     }
     return false;
   });
