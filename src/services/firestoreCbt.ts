@@ -44,7 +44,7 @@ export const SUPER_ADMIN_EMAIL = 'ppdbaplikasi212@gmail.com';
 
 export const DEFAULT_PENGATURAN: PengaturanMadrasah = {
   id: 1,
-  nama_madrasah: 'MTsN 3 Bombana',
+  nama_madrasah: 'MTs Nurul Jamil Bombana',
   tahun_ajaran: '2026/2027',
   logo_base64: '',
 };
@@ -321,7 +321,7 @@ export async function verifyAndBootstrapAdmin(user: User): Promise<AdminUser | n
         created_at: tsToMs(d.createdAt),
       };
     } else if (isBootstrappedSuper) {
-      const nama = (user.displayName || 'Super Admin MTsN 3 Bombana').trim().slice(0, 120);
+      const nama = (user.displayName || 'Super Admin MTs Nurul Jamil Bombana').trim().slice(0, 120);
       await setDoc(adminRef, {
         email,
         nama: nama.length >= 2 ? nama : 'Super Admin',
@@ -351,7 +351,7 @@ async function ensureInitialSeedData(): Promise<void> {
   const cfgSnap = await getDoc(cfgRef);
   if (!cfgSnap.exists()) {
     await setDoc(cfgRef, {
-      nama_madrasah: 'MTsN 3 Bombana',
+      nama_madrasah: 'MTs Nurul Jamil Bombana',
       tahun_ajaran: '2026/2027',
       logo_base64: '',
       updatedAt: serverTimestamp(),

@@ -204,6 +204,17 @@ export const ExamConfirmPage: React.FC<ExamConfirmPageProps> = ({
           </div>
         </div>
       </main>
+
+      <footer className="border-t border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-3.5 text-xs text-slate-500 sm:px-6">
+          <span>
+            {pengaturan.nama_madrasah} · Kementerian Agama RI
+          </span>
+          <span className="font-semibold text-slate-700">
+            Pengembang Aplikasi BY Arman S.,S.Pd
+          </span>
+        </div>
+      </footer>
     </div>
   );
 };

@@ -227,6 +227,17 @@ export const ProktorDashboard: React.FC<ProktorDashboardProps> = ({
             />
           )}
         </main>
+
+        <footer className="no-print border-t border-slate-200 bg-white px-4 py-3.5 sm:px-6">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span>
+              {pengaturan.nama_madrasah} · Sistem CBT Asesmen Madrasah Terpadu
+            </span>
+            <span className="font-semibold text-slate-700">
+              Pengembang Aplikasi BY Arman S.,S.Pd
+            </span>
+          </div>
+        </footer>
       </div>
     </div>
   );

@@ -520,7 +520,7 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
                   <div className="font-semibold text-slate-800">Akses Super Admin & Delegasi</div>
                   <p>
                     Login pertama kali dengan akun Super Admin akan menginisialisasi data contoh
-                    MTsN 3 Bombana secara otomatis di database Firestore.
+                    MTs Nurul Jamil Bombana secara otomatis di database Firestore.
                   </p>
                 </div>
               </div>
@@ -535,7 +535,9 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
             {pengaturan.nama_madrasah} · Kementerian Agama RI · Tahun Pelajaran{' '}
             {pengaturan.tahun_ajaran}
           </span>
-          <span>Sistem CBT Asesmen Madrasah Terpadu · Firebase Firestore</span>
+          <span className="font-semibold text-slate-700">
+            Pengembang Aplikasi BY Arman S.,S.Pd
+          </span>
         </div>
       </footer>
     </div>

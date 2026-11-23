@@ -210,7 +210,7 @@ export function downloadTemplateSoalWord() {
 <html xmlns:o="urn:schemas-microsoft-com:office:office"
       xmlns:w="urn:schemas-microsoft-com:office:word"
       xmlns="http://www.w3.org/TR/REC-html40">
-<head><meta charset="utf-8"><title>Template Soal Word CBT MTsN 3 Bombana</title>
+<head><meta charset="utf-8"><title>Template Soal Word CBT MTs Nurul Jamil Bombana</title>
 <style>
   body { font-family: Calibri, Arial, sans-serif; font-size: 11pt; line-height: 1.5; }
   h2 { color: #059669; }
@@ -218,7 +218,7 @@ export function downloadTemplateSoalWord() {
 </style>
 </head>
 <body>
-<h2>Template Impor Bank Soal Word — CBT MTsN 3 Bombana</h2>
+<h2>Template Impor Bank Soal Word — CBT MTs Nurul Jamil Bombana</h2>
 <p>Gunakan format blok di bawah ini (simpan sebagai <strong>.docx</strong> di Microsoft Word atau langsung tempel teksnya pada tab Impor Word/Teks).</p>
 
 <div class="box">
