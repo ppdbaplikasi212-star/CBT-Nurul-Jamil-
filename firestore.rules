@@ -1,0 +1,387 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ========================================================================
+    // Global Hardened Primitives
+    // ========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string
+        && id.size() >= 5
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidHashId(id) {
+      return id is string
+        && id.size() == 64
+        && id.matches('^[a-f0-9]+$');
+    }
+
+    function isValidTokenCode(code) {
+      return code is string
+        && code.size() == 6
+        && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email.lower() == 'ppdbaplikasi212@gmail.com'
+        || (
+          exists(/databases/$(database)/documents/admins/$(request.auth.token.email.lower()))
+          && get(/databases/$(database)/documents/admins/$(request.auth.token.email.lower())).data.role == 'super_admin'
+        )
+      );
+    }
+
+    function isAdmin() {
+      return isSuperAdmin()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.token.email.lower()))
+        );
+    }
+
+    // ========================================================================
+    // Validation Blueprints (Anti-Update-Gap)
+    // ========================================================================
+    function isValidPengaturan(data) {
+      return data.keys().hasAll(['nama_madrasah', 'tahun_ajaran', 'logo_base64', 'updatedAt'])
+        && data.keys().hasOnly(['nama_madrasah', 'tahun_ajaran', 'logo_base64', 'updatedAt'])
+        && data.nama_madrasah is string && data.nama_madrasah.size() >= 2 && data.nama_madrasah.size() <= 120
+        && data.tahun_ajaran is string && data.tahun_ajaran.size() >= 4 && data.tahun_ajaran.size() <= 32
+        && data.logo_base64 is string && data.logo_base64.size() <= 350000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['email', 'nama', 'role', 'createdAt'])
+        && data.keys().hasOnly(['email', 'nama', 'role', 'createdAt'])
+        && isValidEmailId(data.email)
+        && data.nama is string && data.nama.size() >= 2 && data.nama.size() <= 120
+        && data.role in ['super_admin', 'proktor']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserSiswa(data) {
+      return data.keys().hasAll(['nisn', 'nama', 'kelas', 'password', 'credHash', 'status_login', 'updatedAt'])
+        && data.keys().hasOnly(['nisn', 'nama', 'kelas', 'password', 'credHash', 'status_login', 'updatedAt'])
+        && data.nisn is string && data.nisn.size() >= 4 && data.nisn.size() <= 32 && data.nisn.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.nama is string && data.nama.size() >= 2 && data.nama.size() <= 120
+        && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 32
+        && data.password is string && data.password.size() >= 3 && data.password.size() <= 64
+        && isValidHashId(data.credHash)
+        && data.status_login in [0, 1]
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSiswaAuthLookup(data) {
+      return data.keys().hasAll(['nisn', 'nama', 'kelas', 'updatedAt'])
+        && data.keys().hasOnly(['nisn', 'nama', 'kelas', 'updatedAt'])
+        && data.nisn is string && data.nisn.size() >= 4 && data.nisn.size() <= 32 && data.nisn.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.nama is string && data.nama.size() >= 2 && data.nama.size() <= 120
+        && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 32
+        && data.updatedAt == request.time;
+    }
+
+    function isValidJadwalUjian(data) {
+      return data.keys().hasAll(['nama_ujian', 'mapel', 'kelas_target', 'token', 'durasi_menit', 'acak_soal', 'acak_opsi', 'status', 'jumlah_soal', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['nama_ujian', 'mapel', 'kelas_target', 'token', 'durasi_menit', 'acak_soal', 'acak_opsi', 'status', 'jumlah_soal', 'createdAt', 'updatedAt'])
+        && data.nama_ujian is string && data.nama_ujian.size() >= 2 && data.nama_ujian.size() <= 160
+        && data.mapel is string && data.mapel.size() >= 2 && data.mapel.size() <= 120
+        && data.kelas_target is string && data.kelas_target.size() >= 1 && data.kelas_target.size() <= 64
+        && isValidTokenCode(data.token)
+        && data.durasi_menit is number && data.durasi_menit >= 5 && data.durasi_menit <= 360
+        && data.acak_soal in [0, 1]
+        && data.acak_opsi in [0, 1]
+        && data.status in ['aktif', 'nonaktif', 'selesai']
+        && data.jumlah_soal is number && data.jumlah_soal >= 0 && data.jumlah_soal <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTokenLookup(data) {
+      return data.keys().hasAll(['jadwalId', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['jadwalId', 'status', 'updatedAt'])
+        && isValidId(data.jadwalId)
+        && data.status in ['aktif', 'nonaktif', 'selesai']
+        && data.updatedAt == request.time;
+    }
+
+    function isValidBankSoal(data) {
+      return data.keys().hasAll(['id_ujian', 'nomor', 'tipe_soal', 'konten_html', 'gambar_url', 'opsi', 'kunci', 'bobot', 'updatedAt'])
+        && data.keys().hasOnly(['id_ujian', 'nomor', 'tipe_soal', 'konten_html', 'gambar_url', 'opsi', 'kunci', 'bobot', 'updatedAt'])
+        && isValidId(data.id_ujian)
+        && data.nomor is number && data.nomor >= 1 && data.nomor <= 500
+        && data.tipe_soal in ['PG', 'PGK', 'BS', 'MENJODOHKAN', 'URAIAN']
+        && data.konten_html is string && data.konten_html.size() >= 1 && data.konten_html.size() <= 50000
+        && data.gambar_url is string && data.gambar_url.size() <= 450000
+        && data.opsi is map
+        && data.kunci is map
+        && data.bobot is number && data.bobot >= 0.5 && data.bobot <= 100
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPaketSoalPublik(data) {
+      return data.keys().hasAll(['id_ujian', 'status', 'items', 'updatedAt'])
+        && data.keys().hasOnly(['id_ujian', 'status', 'items', 'updatedAt'])
+        && isValidId(data.id_ujian)
+        && data.status in ['aktif', 'nonaktif', 'selesai']
+        && data.items is list && data.items.size() <= 100
+        && (data.items.size() == 0 || data.items[0] is map)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidJawabanSiswa(data) {
+      return data.keys().hasAll([
+          'id_ujian', 'nisn', 'nama', 'kelas', 'ownerUid',
+          'jawaban', 'ragu', 'sisa_waktu_detik', 'pelanggaran_tab',
+          'status_ujian', 'nilai_objektif', 'skor_uraian', 'nilai_akhir',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id_ujian', 'nisn', 'nama', 'kelas', 'ownerUid',
+          'jawaban', 'ragu', 'sisa_waktu_detik', 'pelanggaran_tab',
+          'status_ujian', 'nilai_objektif', 'skor_uraian', 'nilai_akhir',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id_ujian)
+        && data.nisn is string && data.nisn.size() >= 4 && data.nisn.size() <= 32 && data.nisn.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.nama is string && data.nama.size() >= 2 && data.nama.size() <= 120
+        && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 32
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.jawaban is map
+        && data.ragu is map
+        && data.sisa_waktu_detik is number && data.sisa_waktu_detik >= 0 && data.sisa_waktu_detik <= 86400
+        && data.pelanggaran_tab is number && data.pelanggaran_tab >= 0 && data.pelanggaran_tab <= 20
+        && data.status_ujian in ['berlangsung', 'terkunci', 'selesai']
+        && data.nilai_objektif is number && data.nilai_objektif >= 0 && data.nilai_objektif <= 100
+        && data.skor_uraian is map
+        && data.nilai_akhir is number && data.nilai_akhir >= 0 && data.nilai_akhir <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // ========================================================================
+    // 1. Pengaturan Madrasah (Public branding get-only; Admin write)
+    // ========================================================================
+    match /pengaturan_madrasah/{docId} {
+      allow get: if docId == 'config';
+      allow list: if false;
+      allow create: if isVerifiedUser() && docId == 'config' && isValidPengaturan(incoming()) && isAdmin();
+      allow update: if isVerifiedUser() && docId == 'config' && isValidPengaturan(incoming()) && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nama_madrasah', 'tahun_ajaran', 'logo_base64', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ========================================================================
+    // 2. Admins / Proktor Delegation
+    // ========================================================================
+    match /admins/{email} {
+      allow get: if isVerifiedUser() && isValidEmailId(email)
+        && (email == request.auth.token.email.lower() || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidEmailId(email) && isValidAdmin(incoming())
+        && incoming().email == email
+        && incoming().createdAt == request.time
+        && isSuperAdmin();
+      allow update: if isVerifiedUser() && isValidEmailId(email) && isValidAdmin(incoming())
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'role'])
+        && isSuperAdmin();
+      allow delete: if isVerifiedUser() && isValidEmailId(email)
+        && email != request.auth.token.email.lower()
+        && email != 'ppdbaplikasi212@gmail.com'
+        && isSuperAdmin();
+    }
+
+    // ========================================================================
+    // 3. Users Siswa (PII & Passwords Strictly Admin-Only)
+    // ========================================================================
+    match /users_siswa/{nisn} {
+      allow get: if isValidId(nisn) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(nisn) && isValidUserSiswa(incoming())
+        && incoming().nisn == nisn
+        && isAdmin();
+      allow update: if isVerifiedUser() && isValidId(nisn) && isValidUserSiswa(incoming())
+        && incoming().nisn == existing().nisn
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'kelas', 'password', 'credHash', 'status_login', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(nisn) && isAdmin();
+    }
+
+    // ========================================================================
+    // 4. Siswa Auth Lookup (Split Collection: SHA-256 get-only, zero list)
+    // ========================================================================
+    match /siswa_auth_lookup/{credHash} {
+      allow get: if isVerifiedUser() && isValidHashId(credHash);
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidHashId(credHash) && isValidSiswaAuthLookup(incoming()) && isAdmin();
+      allow update: if isVerifiedUser() && isValidHashId(credHash) && isValidSiswaAuthLookup(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nisn', 'nama', 'kelas', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidHashId(credHash) && isAdmin();
+    }
+
+    // ========================================================================
+    // 5. Jadwal Ujian
+    // ========================================================================
+    match /jadwal_ujian/{jadwalId} {
+      allow get: if isVerifiedUser() && isValidId(jadwalId)
+        && (resource == null || existing().status == 'aktif' || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(jadwalId) && isValidJadwalUjian(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser() && isValidId(jadwalId) && isValidJadwalUjian(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nama_ujian', 'mapel', 'kelas_target', 'token', 'durasi_menit', 'acak_soal', 'acak_opsi', 'status', 'jumlah_soal', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(jadwalId) && isAdmin();
+    }
+
+    // ========================================================================
+    // 6. Token Lookup (6-char token get-only, zero list)
+    // ========================================================================
+    match /token_lookup/{tokenCode} {
+      allow get: if isVerifiedUser() && isValidTokenCode(tokenCode);
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidTokenCode(tokenCode) && isValidTokenLookup(incoming()) && isAdmin();
+      allow update: if isVerifiedUser() && isValidTokenCode(tokenCode) && isValidTokenLookup(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['jadwalId', 'status', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidTokenCode(tokenCode) && isAdmin();
+    }
+
+    // ========================================================================
+    // 7. Bank Soal (Contains Answer Keys — Strictly Admin-Only)
+    // ========================================================================
+    match /bank_soal/{soalId} {
+      allow get: if isValidId(soalId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(soalId) && isValidBankSoal(incoming())
+        && exists(/databases/$(database)/documents/jadwal_ujian/$(incoming().id_ujian))
+        && isAdmin();
+      allow update: if isVerifiedUser() && isValidId(soalId) && isValidBankSoal(incoming())
+        && incoming().id_ujian == existing().id_ujian
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nomor', 'tipe_soal', 'konten_html', 'gambar_url', 'opsi', 'kunci', 'bobot', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(soalId) && isAdmin();
+    }
+
+    // ========================================================================
+    // 8. Paket Soal Publik (No Answer Keys — 1 Read per Student)
+    // ========================================================================
+    match /paket_soal_publik/{jadwalId} {
+      allow get: if isVerifiedUser() && isValidId(jadwalId)
+        && (resource == null || existing().status == 'aktif' || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(jadwalId) && isValidPaketSoalPublik(incoming())
+        && incoming().id_ujian == jadwalId
+        && isAdmin();
+      allow update: if isVerifiedUser() && isValidId(jadwalId) && isValidPaketSoalPublik(incoming())
+        && incoming().id_ujian == existing().id_ujian
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'items', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(jadwalId) && isAdmin();
+    }
+
+    // ========================================================================
+    // 9. Jawaban Siswa (1 Account = 1 Device Lock + Terminal State Lock)
+    // ========================================================================
+    match /jawaban_siswa/{attemptId} {
+      allow get: if isVerifiedUser() && isValidId(attemptId)
+        && (
+          resource == null
+          || existing().ownerUid == request.auth.uid
+          || existing().ownerUid == ''
+          || isAdmin()
+        );
+
+      allow list: if isVerifiedUser()
+        && (resource.data.ownerUid == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser() && isValidId(attemptId) && isValidJawabanSiswa(incoming())
+        && attemptId == incoming().id_ujian + '_' + incoming().nisn
+        && incoming().createdAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().ownerUid == request.auth.uid
+            && incoming().status_ujian == 'berlangsung'
+            && incoming().pelanggaran_tab == 0
+            && incoming().nilai_objektif == 0
+            && incoming().nilai_akhir == 0
+            && incoming().skor_uraian.size() == 0
+            && exists(/databases/$(database)/documents/jadwal_ujian/$(incoming().id_ujian))
+            && get(/databases/$(database)/documents/jadwal_ujian/$(incoming().id_ujian)).data.status == 'aktif'
+          )
+        );
+
+      allow update: if isVerifiedUser() && isValidId(attemptId) && isValidJawabanSiswa(incoming())
+        && incoming().id_ujian == existing().id_ujian
+        && incoming().nisn == existing().nisn
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Tier 1: Admin/Proktor (Unlock, Reset Device, Force Finish, Essay Grading)
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerUid', 'pelanggaran_tab', 'status_ujian',
+              'nilai_objektif', 'skor_uraian', 'nilai_akhir', 'updatedAt'
+            ])
+          )
+          // Tier 2A: Student claiming session after Proktor reset (ownerUid == '')
+          || (
+            existing().ownerUid == ''
+            && existing().status_ujian == 'berlangsung'
+            && incoming().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])
+          )
+          // Tier 2B: Active Student syncing answers / locking / submitting (terminal states blocked)
+          || (
+            existing().ownerUid == request.auth.uid
+            && existing().status_ujian == 'berlangsung'
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().pelanggaran_tab >= existing().pelanggaran_tab
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'jawaban', 'ragu', 'sisa_waktu_detik', 'pelanggaran_tab', 'status_ujian', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(attemptId) && isAdmin();
+    }
+  }
+}

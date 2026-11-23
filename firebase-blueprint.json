@@ -1,0 +1,424 @@
+{
+  "entities": {
+    "PengaturanMadrasah": {
+      "title": "PengaturanMadrasah",
+      "description": "Identitas resmi madrasah, tahun ajaran aktif, dan logo terkompresi",
+      "type": "object",
+      "properties": {
+        "nama_madrasah": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Nama lembaga madrasah"
+        },
+        "tahun_ajaran": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "description": "Tahun ajaran aktif"
+        },
+        "logo_base64": {
+          "type": "string",
+          "maxLength": 350000,
+          "description": "Logo madrasah terkompresi dalam format data URL gambar"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp pembaruan terakhir"
+        }
+      },
+      "required": ["nama_madrasah", "tahun_ajaran", "logo_base64", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Daftar wewenang Super Admin dan Proktor berbasis email Google terverifikasi",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 128,
+          "description": "Email Google proktor atau super admin (huruf kecil)"
+        },
+        "nama": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Nama lengkap guru atau proktor"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "proktor"],
+          "description": "Tingkat wewenang akses"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp pembuatan"
+        }
+      },
+      "required": ["email", "nama", "role", "createdAt"]
+    },
+    "UserSiswa": {
+      "title": "UserSiswa",
+      "description": "Data induk peserta ujian termasuk kredensial kartu ujian (khusus Proktor/Admin)",
+      "type": "object",
+      "properties": {
+        "nisn": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Nomor Induk Siswa Nasional unik"
+        },
+        "nama": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Nama lengkap peserta"
+        },
+        "kelas": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Rombel kelas siswa"
+        },
+        "password": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "description": "Password kartu ujian peserta"
+        },
+        "credHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$",
+          "description": "SHA-256 hash dari nisn:password untuk indeks autentikasi terpisah"
+        },
+        "status_login": {
+          "type": "number",
+          "description": "Status kunci perangkat (0 atau 1)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp pembaruan"
+        }
+      },
+      "required": ["nisn", "nama", "kelas", "password", "credHash", "status_login", "updatedAt"]
+    },
+    "SiswaAuthLookup": {
+      "title": "SiswaAuthLookup",
+      "description": "Koleksi terpisah berindeks SHA-256(nisn:password) tanpa menyimpan password untuk verifikasi login siswa (get-only)",
+      "type": "object",
+      "properties": {
+        "nisn": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nama": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "kelas": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["nisn", "nama", "kelas", "updatedAt"]
+    },
+    "JadwalUjian": {
+      "title": "JadwalUjian",
+      "description": "Jadwal sesi ujian, token 6 karakter, durasi, dan pengaturan pengacakan",
+      "type": "object",
+      "properties": {
+        "nama_ujian": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "mapel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "kelas_target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "token": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "durasi_menit": {
+          "type": "number"
+        },
+        "acak_soal": {
+          "type": "number"
+        },
+        "acak_opsi": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aktif", "nonaktif", "selesai"]
+        },
+        "jumlah_soal": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "nama_ujian",
+        "mapel",
+        "kelas_target",
+        "token",
+        "durasi_menit",
+        "acak_soal",
+        "acak_opsi",
+        "status",
+        "jumlah_soal",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TokenLookup": {
+      "title": "TokenLookup",
+      "description": "Indeks pencarian token 6 karakter (get-only) untuk memvalidasi jadwal aktif tanpa mengizinkan list jadwal",
+      "type": "object",
+      "properties": {
+        "jadwalId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aktif", "nonaktif", "selesai"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["jadwalId", "status", "updatedAt"]
+    },
+    "BankSoal": {
+      "title": "BankSoal",
+      "description": "Butir soal lengkap beserta kunci jawaban (khusus Proktor/Admin)",
+      "type": "object",
+      "properties": {
+        "id_ujian": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nomor": {
+          "type": "number"
+        },
+        "tipe_soal": {
+          "type": "string",
+          "enum": ["PG", "PGK", "BS", "MENJODOHKAN", "URAIAN"]
+        },
+        "konten_html": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50000
+        },
+        "gambar_url": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "opsi": {
+          "type": "object",
+          "description": "Struktur opsi soal native Firestore Map"
+        },
+        "kunci": {
+          "type": "object",
+          "description": "Struktur kunci jawaban native Firestore Map"
+        },
+        "bobot": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id_ujian", "nomor", "tipe_soal", "konten_html", "gambar_url", "opsi", "kunci", "bobot", "updatedAt"]
+    },
+    "PaketSoalPublik": {
+      "title": "PaketSoalPublik",
+      "description": "Bundel soal peserta tanpa kunci jawaban (1 dokumen per jadwal = 1 read per siswa)",
+      "type": "object",
+      "properties": {
+        "id_ujian": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aktif", "nonaktif", "selesai"]
+        },
+        "items": {
+          "type": "array",
+          "description": "Daftar butir soal tanpa kunci jawaban (maks 100 butir)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id_ujian", "status", "items", "updatedAt"]
+    },
+    "JawabanSiswa": {
+      "title": "JawabanSiswa",
+      "description": "Lembar jawaban dan progres real-time siswa (1 dokumen per siswa per ujian, dikunci per ownerUid)",
+      "type": "object",
+      "properties": {
+        "id_ujian": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nisn": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nama": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "kelas": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID perangkat yang mengunci sesi (kosong jika baru direset Proktor)"
+        },
+        "jawaban": {
+          "type": "object",
+          "description": "Map id_soal -> jawaban peserta"
+        },
+        "ragu": {
+          "type": "object",
+          "description": "Map id_soal -> boolean ragu-ragu"
+        },
+        "sisa_waktu_detik": {
+          "type": "number"
+        },
+        "pelanggaran_tab": {
+          "type": "number"
+        },
+        "status_ujian": {
+          "type": "string",
+          "enum": ["berlangsung", "terkunci", "selesai"]
+        },
+        "nilai_objektif": {
+          "type": "number"
+        },
+        "skor_uraian": {
+          "type": "object",
+          "description": "Map id_soal -> nilai uraian dari Proktor"
+        },
+        "nilai_akhir": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id_ujian",
+        "nisn",
+        "nama",
+        "kelas",
+        "ownerUid",
+        "jawaban",
+        "ragu",
+        "sisa_waktu_detik",
+        "pelanggaran_tab",
+        "status_ujian",
+        "nilai_objektif",
+        "skor_uraian",
+        "nilai_akhir",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/pengaturan_madrasah/{docId}": {
+      "schema": { "$ref": "#/entities/PengaturanMadrasah" },
+      "description": "Dokumen singleton identitas dan logo madrasah (docId = config)"
+    },
+    "/admins/{email}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Daftar email Google Proktor dan Super Admin"
+    },
+    "/users_siswa/{nisn}": {
+      "schema": { "$ref": "#/entities/UserSiswa" },
+      "description": "Data induk peserta ujian beserta password kartu (khusus Proktor/Admin)"
+    },
+    "/siswa_auth_lookup/{credHash}": {
+      "schema": { "$ref": "#/entities/SiswaAuthLookup" },
+      "description": "Indeks get-only SHA-256(nisn:password) untuk verifikasi login siswa tanpa membuka daftar peserta"
+    },
+    "/jadwal_ujian/{jadwalId}": {
+      "schema": { "$ref": "#/entities/JadwalUjian" },
+      "description": "Jadwal ujian dan konfigurasi token/durasi/pengacakan"
+    },
+    "/token_lookup/{tokenCode}": {
+      "schema": { "$ref": "#/entities/TokenLookup" },
+      "description": "Indeks get-only token 6 karakter ke jadwalId"
+    },
+    "/bank_soal/{soalId}": {
+      "schema": { "$ref": "#/entities/BankSoal" },
+      "description": "Bank soal lengkap termasuk kunci jawaban (khusus Proktor/Admin)"
+    },
+    "/paket_soal_publik/{jadwalId}": {
+      "schema": { "$ref": "#/entities/PaketSoalPublik" },
+      "description": "Paket soal tanpa kunci jawaban untuk peserta saat jadwal aktif"
+    },
+    "/jawaban_siswa/{attemptId}": {
+      "schema": { "$ref": "#/entities/JawabanSiswa" },
+      "description": "Lembar jawaban dan status sesi peserta per jadwal ujian (id: jadwalId_nisn)"
+    }
+  }
+}

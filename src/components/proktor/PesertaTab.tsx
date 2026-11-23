@@ -9,8 +9,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import {
+  bulkImportPeserta,
+  deletePeserta,
+  listPeserta,
+  resetPesertaLogin,
+  savePeserta,
+} from '../../services/firestoreCbt';
 import type { PengaturanMadrasah, UserSiswa } from '../../types/cbt';
-import { apiFetch } from '../../utils/api';
 import { downloadTemplatePesertaExcel, parsePesertaFromExcel } from '../../utils/docTransfer';
 import { MadrasahLogo } from '../MadrasahLogo';
 
@@ -39,10 +45,8 @@ export const PesertaTab: React.FC<PesertaTabProps> = ({ pengaturan }) => {
   const loadPeserta = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<{ data: UserSiswa[] }>('/api/proktor/peserta', {
-        scope: 'admin',
-      });
-      setPeserta(res.data || []);
+      const data = await listPeserta();
+      setPeserta(data);
     } finally {
       setLoading(false);
     }
@@ -88,21 +92,8 @@ export const PesertaTab: React.FC<PesertaTabProps> = ({ pengaturan }) => {
     e.preventDefault();
     setMessage(null);
     try {
-      if (form.id) {
-        await apiFetch(`/api/proktor/peserta/${form.id}`, {
-          method: 'PUT',
-          scope: 'admin',
-          body: JSON.stringify(form),
-        });
-        setMessage('Data peserta berhasil diperbarui.');
-      } else {
-        await apiFetch('/api/proktor/peserta', {
-          method: 'POST',
-          scope: 'admin',
-          body: JSON.stringify(form),
-        });
-        setMessage('Peserta baru berhasil ditambahkan.');
-      }
+      await savePeserta(form);
+      setMessage(form.id ? 'Data peserta berhasil diperbarui.' : 'Peserta baru berhasil ditambahkan.');
       setFormOpen(false);
       await loadPeserta();
     } catch (err) {
@@ -115,12 +106,8 @@ export const PesertaTab: React.FC<PesertaTabProps> = ({ pengaturan }) => {
     if (!file) return;
     try {
       const items = await parsePesertaFromExcel(file);
-      const res = await apiFetch<{ imported: number }>('/api/proktor/peserta/bulk', {
-        method: 'POST',
-        scope: 'admin',
-        body: JSON.stringify({ items }),
-      });
-      setMessage(`Berhasil mengimpor/memperbarui ${res.imported} peserta dari Excel.`);
+      const imported = await bulkImportPeserta(items);
+      setMessage(`Berhasil mengimpor/memperbarui ${imported} peserta dari Excel.`);
       await loadPeserta();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Gagal mengimpor Excel peserta.');
@@ -129,18 +116,23 @@ export const PesertaTab: React.FC<PesertaTabProps> = ({ pengaturan }) => {
   };
 
   const handleResetLogin = async (p: UserSiswa) => {
-    await apiFetch(`/api/proktor/peserta/${p.id}/reset-login`, {
-      method: 'POST',
-      scope: 'admin',
-    });
-    setMessage(`Sesi login ${p.nama} berhasil direset.`);
-    await loadPeserta();
+    try {
+      await resetPesertaLogin(p.nisn);
+      setMessage(`Sesi login ${p.nama} berhasil direset.`);
+      await loadPeserta();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Gagal mereset sesi login.');
+    }
   };
 
-  const handleDelete = async (id: string) => {
-    await apiFetch(`/api/proktor/peserta/${id}`, { method: 'DELETE', scope: 'admin' });
-    setMessage('Peserta dihapus.');
-    await loadPeserta();
+  const handleDelete = async (nisn: string) => {
+    try {
+      await deletePeserta(nisn);
+      setMessage('Peserta dihapus.');
+      await loadPeserta();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Gagal menghapus peserta.');
+    }
   };
 
   // ============================================================================

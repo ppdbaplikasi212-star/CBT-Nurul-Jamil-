@@ -1,66 +1,55 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { signInWithPopup, signOut, type User } from 'firebase/auth';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Eye,
   EyeOff,
   KeyRound,
+  LogOut,
   PlayCircle,
   Shield,
   UserCheck,
 } from 'lucide-react';
+import { auth, googleProvider } from '../firebase';
+import {
+  loginStudentWithFirestore,
+  verifyAndBootstrapAdmin,
+} from '../services/firestoreCbt';
 import type { AdminUser, PengaturanMadrasah, StudentSessionPayload } from '../types/cbt';
-import { ApiError, apiFetch, setAdminToken, setStudentToken } from '../utils/api';
 import { MadrasahLogo } from './MadrasahLogo';
 
-declare global {
-  interface Window {
-    google?: {
-      accounts: {
-        id: {
-          initialize: (cfg: {
-            client_id: string;
-            callback: (res: { credential: string }) => void;
-          }) => void;
-          renderButton: (
-            el: HTMLElement,
-            options: {
-              theme?: string;
-              size?: string;
-              width?: number;
-              text?: string;
-              shape?: string;
-            }
-          ) => void;
-        };
-      };
-    };
-  }
-}
-
-interface PublicConfig {
-  pengaturan: PengaturanMadrasah;
-  google_client_id: string;
-  local_auth_enabled: boolean;
-  local_proktor_claimed: boolean;
-}
-
 interface PortalLoginProps {
-  config: PublicConfig;
+  pengaturan: PengaturanMadrasah;
+  firebaseUser: User | null;
   onStudentLogin: (payload: StudentSessionPayload) => void;
   onAdminLogin: (admin: AdminUser) => void;
   onStartDemo: () => void;
-  onRefreshConfig: () => Promise<void>;
+}
+
+function formatAuthError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes('auth/popup-closed-by-user')) {
+    return 'Jendela login Google ditutup sebelum selesai. Silakan coba lagi.';
+  }
+  if (msg.includes('auth/popup-blocked')) {
+    return 'Popup login Google diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.';
+  }
+  if (msg.includes('auth/unauthorized-domain')) {
+    return 'Domain ini belum terdaftar di Firebase Auth. Hubungi administrator.';
+  }
+  return msg || 'Terjadi kesalahan saat verifikasi akun.';
 }
 
 export const PortalLogin: React.FC<PortalLoginProps> = ({
-  config,
+  pengaturan,
+  firebaseUser,
   onStudentLogin,
   onAdminLogin,
   onStartDemo,
-  onRefreshConfig,
 }) => {
   const [mode, setMode] = useState<'siswa' | 'proktor'>('siswa');
 
@@ -73,129 +62,82 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
   const [studentError, setStudentError] = useState('');
   const [showPreviewHint, setShowPreviewHint] = useState(false);
 
-  // Proktor form state (first-run claim or local login or Google Identity Services)
-  const [proktorEmail, setProktorEmail] = useState('');
-  const [proktorNama, setProktorNama] = useState('');
-  const [proktorPasscode, setProktorPasscode] = useState('');
+  // Proktor state
   const [proktorLoading, setProktorLoading] = useState(false);
   const [proktorError, setProktorError] = useState('');
-  const googleBtnRef = useRef<HTMLDivElement>(null);
 
-  // Load Google Identity Services SDK when GOOGLE_CLIENT_ID is configured
-  useEffect(() => {
-    if (mode !== 'proktor' || !config.google_client_id) return;
-
-    const initGsi = () => {
-      if (!window.google || !googleBtnRef.current) return;
-      googleBtnRef.current.innerHTML = '';
-      window.google.accounts.id.initialize({
-        client_id: config.google_client_id,
-        callback: async (response) => {
-          setProktorError('');
-          setProktorLoading(true);
-          try {
-            const res = await apiFetch<{ token: string; admin: AdminUser }>(
-              '/api/auth/proktor/google',
-              {
-                method: 'POST',
-                body: JSON.stringify({ credential: response.credential }),
-              }
-            );
-            setAdminToken(res.token);
-            onAdminLogin(res.admin);
-          } catch (err) {
-            setProktorError(err instanceof Error ? err.message : 'Gagal masuk dengan Google.');
-          } finally {
-            setProktorLoading(false);
-          }
-        },
-      });
-      window.google.accounts.id.renderButton(googleBtnRef.current, {
-        theme: 'outline',
-        size: 'large',
-        width: 340,
-        text: 'signin_with',
-        shape: 'rectangular',
-      });
-    };
-
-    if (window.google?.accounts?.id) {
-      initGsi();
-      return;
+  const handleGoogleDeviceVerify = async () => {
+    setStudentError('');
+    setStudentLoading(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setStudentError(formatAuthError(err));
+    } finally {
+      setStudentLoading(false);
     }
+  };
 
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    script.onload = initGsi;
-    document.head.appendChild(script);
-  }, [mode, config.google_client_id, onAdminLogin]);
+  const handleSwitchGoogleAccount = async () => {
+    setStudentError('');
+    setProktorError('');
+    try {
+      await signOut(auth);
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const text = formatAuthError(err);
+      if (mode === 'proktor') setProktorError(text);
+      else setStudentError(text);
+    }
+  };
 
   const handleStudentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setStudentError('');
     setStudentLoading(true);
     try {
-      const payload = await apiFetch<StudentSessionPayload>('/api/auth/siswa/login', {
-        method: 'POST',
-        body: JSON.stringify({
-          nisn: nisn.trim(),
-          password: password.trim(),
-          token: examToken.trim().toUpperCase(),
-        }),
-      });
-      setStudentToken(payload.token);
+      let currentUser = auth.currentUser || firebaseUser;
+      if (!currentUser) {
+        const cred = await signInWithPopup(auth, googleProvider);
+        currentUser = cred.user;
+      }
+      const payload = await loginStudentWithFirestore(
+        currentUser,
+        nisn.trim(),
+        password.trim(),
+        examToken.trim().toUpperCase()
+      );
       onStudentLogin(payload);
     } catch (err) {
-      setStudentError(err instanceof ApiError ? err.message : 'Gagal login peserta.');
+      setStudentError(formatAuthError(err));
     } finally {
       setStudentLoading(false);
     }
   };
 
-  const handleLocalClaim = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleProktorGoogleLogin = async (forceSelectAccount = false) => {
     setProktorError('');
     setProktorLoading(true);
     try {
-      const res = await apiFetch<{ token: string; admin: AdminUser }>('/api/auth/proktor/claim', {
-        method: 'POST',
-        body: JSON.stringify({
-          email: proktorEmail.trim(),
-          nama: proktorNama.trim(),
-          passcode: proktorPasscode.trim(),
-        }),
-      });
-      setAdminToken(res.token);
-      await onRefreshConfig();
-      onAdminLogin(res.admin);
-    } catch (err) {
-      setProktorError(err instanceof Error ? err.message : 'Gagal mengaktifkan akun Proktor.');
-    } finally {
-      setProktorLoading(false);
-    }
-  };
-
-  const handleLocalLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setProktorError('');
-    setProktorLoading(true);
-    try {
-      const res = await apiFetch<{ token: string; admin: AdminUser }>(
-        '/api/auth/proktor/local-login',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            email: proktorEmail.trim(),
-            passcode: proktorPasscode.trim(),
-          }),
+      let currentUser = auth.currentUser || firebaseUser;
+      if (!currentUser || forceSelectAccount) {
+        if (forceSelectAccount && currentUser) {
+          await signOut(auth);
         }
-      );
-      setAdminToken(res.token);
-      onAdminLogin(res.admin);
+        const cred = await signInWithPopup(auth, googleProvider);
+        currentUser = cred.user;
+      }
+
+      const admin = await verifyAndBootstrapAdmin(currentUser);
+      if (!admin) {
+        setProktorError(
+          `Akun ${currentUser.email} belum terdaftar sebagai Proktor atau Super Admin. Minta Super Admin menambahkan email Anda pada menu Identitas & Akses.`
+        );
+        return;
+      }
+      onAdminLogin(admin);
     } catch (err) {
-      setProktorError(err instanceof Error ? err.message : 'Gagal masuk ke panel Proktor.');
+      setProktorError(formatAuthError(err));
     } finally {
       setProktorLoading(false);
     }
@@ -207,9 +149,9 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
-            <MadrasahLogo logoBase64={config.pengaturan.logo_base64} size={36} />
+            <MadrasahLogo logoBase64={pengaturan.logo_base64} size={36} />
             <span className="text-base font-bold tracking-tight text-slate-900">
-              {config.pengaturan.nama_madrasah}
+              {pengaturan.nama_madrasah}
             </span>
           </div>
 
@@ -251,15 +193,15 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
         <section className="lg:col-span-6 space-y-6">
           <div className="space-y-3">
             <p className="text-xs font-semibold text-emerald-700">
-              Asesmen Madrasah · Tahun Ajaran {config.pengaturan.tahun_ajaran}
+              Asesmen Madrasah · Tahun Ajaran {pengaturan.tahun_ajaran}
             </p>
             <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl [text-wrap:balance]">
-              Sistem Computer-Based Testing {config.pengaturan.nama_madrasah}
+              Sistem Computer-Based Testing {pengaturan.nama_madrasah}
             </h1>
             <p className="max-w-xl text-base leading-relaxed text-slate-600">
-              Platform asesmen digital standar AKMI dengan dukungan lima tipe soal, perenderan
-              rumus matematika KaTeX, naskah Arab RTL, penyimpanan jawaban luring otomatis, dan
-              pengawasan proktor secara real-time.
+              Platform asesmen digital standar AKMI berbasis Firebase Firestore dengan lima tipe
+              soal, perenderan rumus matematika KaTeX, naskah Arab RTL, penyimpanan jawaban luring
+              otomatis, dan pengawasan proktor secara real-time.
             </p>
           </div>
 
@@ -291,7 +233,7 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
                   Ingin mencoba tampilan lembar soal dulu?
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Mode Simulasi Lokal memuat 5 contoh soal lengkap tanpa memerlukan login server.
+                  Mode Simulasi Lokal memuat 5 contoh soal lengkap tanpa memerlukan login akun.
                 </p>
               </div>
               <button
@@ -306,7 +248,7 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
           </div>
         </section>
 
-        {/* Right Login Card (Single-elevation surface) */}
+        {/* Right Login Card */}
         <section className="lg:col-span-6">
           <div className="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
             {/* Segmented Mode Control */}
@@ -345,6 +287,36 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
                     Masukkan NISN, password kartu ujian, dan token aktif dari Proktor.
                   </p>
                 </div>
+
+                {/* Device Verification Strip */}
+                {firebaseUser ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                      <span className="truncate font-medium text-emerald-900">
+                        Perangkat terverifikasi ({firebaseUser.email})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleSwitchGoogleAccount()}
+                      className="text-[11px] font-semibold text-emerald-700 hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Ganti
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-600">
+                    <span>Verifikasi perangkat Google otomatis saat masuk ujian.</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleGoogleDeviceVerify()}
+                      className="font-semibold text-emerald-700 hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Verifikasi
+                    </button>
+                  </div>
+                )}
 
                 {studentError && (
                   <div
@@ -425,7 +397,7 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
                   {studentLoading ? 'Memverifikasi Sesi…' : 'Masuk & Konfirmasi Tes'}
                 </button>
 
-                {/* Collapsible Local Seeded Accounts Helper for Testing */}
+                {/* Collapsible Seeded Accounts Helper */}
                 <div className="border-t border-slate-200 pt-3">
                   <button
                     type="button"
@@ -443,6 +415,10 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
                     <div className="mt-2.5 space-y-1.5 rounded-xl bg-slate-50 p-3 text-xs text-slate-600 font-mono">
                       <div>NISN: 0091234501 · Pass: mtsn01 · Kelas IX-A</div>
                       <div>Token Matematika: M3B926 · Token PAI/Arab: ARB309</div>
+                      <p className="font-sans text-[11px] text-slate-500">
+                        Catatan: Login sekali ke Panel Proktor terlebih dahulu agar data contoh
+                        terisi otomatis ke Firestore.
+                      </p>
                       <button
                         type="button"
                         onClick={() => {
@@ -463,7 +439,8 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">Panel Proktor & Admin</h2>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    Kelola jadwal, bank soal, kartu peserta, koreksi uraian, dan ruang pengawasan.
+                    Masuk menggunakan akun Google terdaftar untuk mengelola jadwal, bank soal, kartu
+                    peserta, koreksi uraian, dan pengawasan real-time Firestore.
                   </p>
                 </div>
 
@@ -477,112 +454,73 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
                   </div>
                 )}
 
-                {/* Official Google Identity Services Button when GOOGLE_CLIENT_ID is configured */}
-                {config.google_client_id && (
-                  <div className="space-y-3">
-                    <div className="text-xs font-semibold text-slate-700">
-                      Masuk dengan Akun Google Madrasah
+                {firebaseUser && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+                    <div className="text-xs text-slate-500">Akun Google aktif saat ini:</div>
+                    <div className="text-sm font-semibold text-slate-900 truncate">
+                      {firebaseUser.displayName || 'Pengguna Google'}
                     </div>
-                    <div ref={googleBtnRef} className="flex justify-center" />
+                    <div className="font-mono text-xs text-slate-600 truncate">
+                      {firebaseUser.email}
+                    </div>
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={proktorLoading}
+                        onClick={() => void handleProktorGoogleLogin(false)}
+                        className="flex h-10 flex-1 items-center justify-center rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                      >
+                        {proktorLoading ? 'Memverifikasi…' : 'Buka Panel Proktor'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={proktorLoading}
+                        onClick={() => void handleProktorGoogleLogin(true)}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        Ganti Akun
+                      </button>
+                    </div>
                   </div>
                 )}
 
-                {/* First-Run Bootstrap Claim or Local Proktor Sign-In when GOOGLE_CLIENT_ID is not yet configured */}
-                {config.local_auth_enabled && (
-                  <div className={config.google_client_id ? 'border-t border-slate-200 pt-4' : ''}>
-                    {!config.local_proktor_claimed ? (
-                      <form onSubmit={handleLocalClaim} className="space-y-3.5">
-                        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-slate-700">
-                          <strong>Aktivasi Pertama Kali:</strong> Tetapkan akun Super Admin awal
-                          dan kata sandi Proktor untuk mengelola CBT (Google OAuth dapat diaktifkan
-                          kapan saja lewat <code className="font-mono">GOOGLE_CLIENT_ID</code>).
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Email Super Admin
-                          </label>
-                          <input
-                            type="email"
-                            required
-                            value={proktorEmail}
-                            onChange={(e) => setProktorEmail(e.target.value)}
-                            placeholder="proktor@mtsn3bombana.sch.id"
-                            className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Nama Lengkap Proktor
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={proktorNama}
-                            onChange={(e) => setProktorNama(e.target.value)}
-                            placeholder="Nama Guru / Proktor Utama"
-                            className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Buat Kata Sandi Proktor (Min. 6 Karakter)
-                          </label>
-                          <input
-                            type="password"
-                            required
-                            minLength={6}
-                            value={proktorPasscode}
-                            onChange={(e) => setProktorPasscode(e.target.value)}
-                            placeholder="Masukkan kata sandi baru"
-                            className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </div>
-                        <button
-                          type="submit"
-                          disabled={proktorLoading}
-                          className="flex h-11 w-full items-center justify-center rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
-                        >
-                          {proktorLoading ? 'Mengaktifkan…' : 'Aktifkan & Masuk Super Admin'}
-                        </button>
-                      </form>
-                    ) : (
-                      <form onSubmit={handleLocalLogin} className="space-y-3.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Email Proktor (Opsional)
-                          </label>
-                          <input
-                            type="email"
-                            value={proktorEmail}
-                            onChange={(e) => setProktorEmail(e.target.value)}
-                            placeholder="Kosongkan untuk Super Admin utama"
-                            className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Kata Sandi Proktor
-                          </label>
-                          <input
-                            type="password"
-                            required
-                            value={proktorPasscode}
-                            onChange={(e) => setProktorPasscode(e.target.value)}
-                            placeholder="Masukkan kata sandi Proktor"
-                            className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
-                          />
-                        </div>
-                        <button
-                          type="submit"
-                          disabled={proktorLoading}
-                          className="flex h-11 w-full items-center justify-center rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
-                        >
-                          {proktorLoading ? 'Memverifikasi…' : 'Masuk Panel Proktor'}
-                        </button>
-                      </form>
-                    )}
-                  </div>
+                {!firebaseUser && (
+                  <button
+                    type="button"
+                    disabled={proktorLoading}
+                    onClick={() => void handleProktorGoogleLogin(false)}
+                    className="flex h-12 w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                      />
+                    </svg>
+                    {proktorLoading ? 'Menghubungkan ke Google…' : 'Masuk dengan Akun Google'}
+                  </button>
                 )}
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600 space-y-1">
+                  <div className="font-semibold text-slate-800">Akses Super Admin & Delegasi</div>
+                  <p>
+                    Login pertama kali dengan akun Super Admin akan menginisialisasi data contoh
+                    MTsN 3 Bombana secara otomatis di database Firestore.
+                  </p>
+                </div>
               </div>
             )}
           </div>
@@ -592,9 +530,9 @@ export const PortalLogin: React.FC<PortalLoginProps> = ({
       <footer className="border-t border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-slate-500 sm:px-6">
           <span>
-            {config.pengaturan.nama_madrasah} · Asesmen Madrasah {config.pengaturan.tahun_ajaran}
+            {pengaturan.nama_madrasah} · Asesmen Madrasah {pengaturan.tahun_ajaran}
           </span>
-          <span>Computer-Based Testing (CBT)</span>
+          <span>Computer-Based Testing (CBT) · Firebase Firestore</span>
         </div>
       </footer>
     </div>

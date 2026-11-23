@@ -1,18 +1,17 @@
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { useCallback, useEffect, useState } from 'react';
 import { ExamConfirmPage } from './components/ExamConfirmPage';
 import { PortalLogin } from './components/PortalLogin';
 import { StudentExamWorkspace } from './components/StudentExamWorkspace';
 import { ProktorDashboard } from './components/proktor/ProktorDashboard';
 import { DEMO_JADWAL, DEMO_SOAL } from './data/demoExam';
+import { auth } from './firebase';
+import {
+  DEFAULT_PENGATURAN,
+  getPublicPengaturan,
+  verifyAndBootstrapAdmin,
+} from './services/firestoreCbt';
 import type { AdminUser, PengaturanMadrasah, StudentSessionPayload } from './types/cbt';
-import { apiFetch, setAdminToken, setStudentToken } from './utils/api';
-
-interface PublicConfig {
-  pengaturan: PengaturanMadrasah;
-  google_client_id: string;
-  local_auth_enabled: boolean;
-  local_proktor_claimed: boolean;
-}
 
 type AppView =
   | { kind: 'portal' }
@@ -20,73 +19,50 @@ type AppView =
   | { kind: 'student_exam'; session: StudentSessionPayload; isDemo: boolean }
   | { kind: 'proktor'; admin: AdminUser };
 
-const DEFAULT_CONFIG: PublicConfig = {
-  pengaturan: {
-    id: 1,
-    nama_madrasah: 'MTsN 3 Bombana',
-    tahun_ajaran: '2026/2027',
-    logo_base64: '',
-  },
-  google_client_id: '',
-  local_auth_enabled: true,
-  local_proktor_claimed: false,
-};
+const ACTIVE_ROLE_KEY = 'cbt_active_role';
 
 export default function App() {
-  const [config, setConfig] = useState<PublicConfig>(DEFAULT_CONFIG);
+  const [pengaturan, setPengaturan] = useState<PengaturanMadrasah>(DEFAULT_PENGATURAN);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [booting, setBooting] = useState(true);
   const [view, setView] = useState<AppView>({ kind: 'portal' });
 
-  const loadConfig = useCallback(async () => {
-    try {
-      const res = await apiFetch<PublicConfig>('/api/config/public');
-      setConfig(res);
-    } catch {
-      // fallback to default branding
-    }
+  const loadPengaturan = useCallback(async () => {
+    const cfg = await getPublicPengaturan();
+    setPengaturan(cfg);
   }, []);
 
-  // Bootstrap public branding + restore active HttpOnly session on reload
   useEffect(() => {
-    let active = true;
-    (async () => {
-      await loadConfig();
+    let mounted = true;
+    void loadPengaturan();
 
-      // Try restoring active student exam session (refresh resilience)
-      try {
-        const stSession = await apiFetch<StudentSessionPayload>('/api/auth/siswa/session', {
-          scope: 'student',
-        });
-        if (active && stSession?.siswa && stSession?.jadwal && stSession?.progress) {
-          if (stSession.token) setStudentToken(stSession.token);
-          if (stSession.progress.status_ujian !== 'selesai') {
-            setView({ kind: 'student_exam', session: stSession, isDemo: false });
-            setBooting(false);
-            return;
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!mounted) return;
+      setFirebaseUser(user);
+
+      // Restore Proktor dashboard cleanly on reload if user was actively in Proktor mode
+      if (user && sessionStorage.getItem(ACTIVE_ROLE_KEY) === 'proktor') {
+        try {
+          const admin = await verifyAndBootstrapAdmin(user);
+          if (mounted && admin) {
+            await loadPengaturan();
+            setView({ kind: 'proktor', admin });
+          } else {
+            sessionStorage.removeItem(ACTIVE_ROLE_KEY);
           }
+        } catch {
+          sessionStorage.removeItem(ACTIVE_ROLE_KEY);
         }
-      } catch {
-        // no active student session
       }
 
-      // Try restoring active proktor session
-      try {
-        const pr = await apiFetch<{ admin: AdminUser }>('/api/proktor/me', { scope: 'admin' });
-        if (active && pr?.admin) {
-          setView({ kind: 'proktor', admin: pr.admin });
-          setBooting(false);
-          return;
-        }
-      } catch {
-        // no active proktor session
-      }
+      if (mounted) setBooting(false);
+    });
 
-      if (active) setBooting(false);
-    })();
     return () => {
-      active = false;
+      mounted = false;
+      unsubscribe();
     };
-  }, [loadConfig]);
+  }, [loadPengaturan]);
 
   const handleStartDemo = () => {
     const demoSession: StudentSessionPayload = {
@@ -110,14 +86,22 @@ export default function App() {
     setView({ kind: 'student_confirm', session: demoSession, isDemo: true });
   };
 
-  const handleStudentExit = async (isDemo: boolean) => {
-    if (!isDemo) {
-      try {
-        await apiFetch('/api/auth/siswa/logout', { method: 'POST', scope: 'student' });
-      } catch {
-        // ignore
-      }
-      setStudentToken(null);
+  const handleStudentExit = () => {
+    setView({ kind: 'portal' });
+  };
+
+  const handleAdminLogin = (admin: AdminUser) => {
+    sessionStorage.setItem(ACTIVE_ROLE_KEY, 'proktor');
+    void loadPengaturan();
+    setView({ kind: 'proktor', admin });
+  };
+
+  const handleAdminLogout = async () => {
+    sessionStorage.removeItem(ACTIVE_ROLE_KEY);
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore signOut failure
     }
     setView({ kind: 'portal' });
   };
@@ -136,7 +120,7 @@ export default function App() {
   if (view.kind === 'student_confirm') {
     return (
       <ExamConfirmPage
-        pengaturan={config.pengaturan}
+        pengaturan={pengaturan}
         siswa={view.session.siswa}
         jadwal={view.session.jadwal}
         jumlahSoal={view.session.soal.length}
@@ -145,7 +129,7 @@ export default function App() {
         onStart={() =>
           setView({ kind: 'student_exam', session: view.session, isDemo: view.isDemo })
         }
-        onCancel={() => void handleStudentExit(view.isDemo)}
+        onCancel={handleStudentExit}
       />
     );
   }
@@ -153,7 +137,7 @@ export default function App() {
   if (view.kind === 'student_exam') {
     return (
       <StudentExamWorkspace
-        pengaturan={config.pengaturan}
+        pengaturan={pengaturan}
         siswa={view.session.siswa}
         jadwal={view.session.jadwal}
         soalList={view.session.soal}
@@ -163,7 +147,7 @@ export default function App() {
         initialPelanggaran={view.session.progress.pelanggaran_tab}
         initialStatus={view.session.progress.status_ujian}
         isDemo={view.isDemo}
-        onExit={() => void handleStudentExit(view.isDemo)}
+        onExit={handleStudentExit}
       />
     );
   }
@@ -172,25 +156,22 @@ export default function App() {
     return (
       <ProktorDashboard
         admin={view.admin}
-        pengaturan={config.pengaturan}
-        onUpdatedPengaturan={(next) => setConfig((prev) => ({ ...prev, pengaturan: next }))}
-        onLogout={() => {
-          setAdminToken(null);
-          setView({ kind: 'portal' });
-        }}
+        pengaturan={pengaturan}
+        onUpdatedPengaturan={(next) => setPengaturan(next)}
+        onLogout={() => void handleAdminLogout()}
       />
     );
   }
 
   return (
     <PortalLogin
-      config={config}
+      pengaturan={pengaturan}
+      firebaseUser={firebaseUser}
       onStudentLogin={(session) =>
         setView({ kind: 'student_confirm', session, isDemo: false })
       }
-      onAdminLogin={(admin) => setView({ kind: 'proktor', admin })}
+      onAdminLogin={handleAdminLogin}
       onStartDemo={handleStartDemo}
-      onRefreshConfig={loadConfig}
     />
   );
 }

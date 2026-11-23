@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ImagePlus, Plus, Save, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  addOrUpdateAdmin,
+  listAdmins,
+  removeAdmin,
+  updatePengaturanMadrasah,
+} from '../../services/firestoreCbt';
 import type { AdminRole, AdminUser, PengaturanMadrasah } from '../../types/cbt';
-import { apiFetch } from '../../utils/api';
 import { compressImageFile } from '../../utils/imageCompress';
 import { MadrasahLogo } from '../MadrasahLogo';
 
@@ -29,10 +34,8 @@ export const PengaturanProktorTab: React.FC<PengaturanProktorTabProps> = ({
 
   const loadAdmins = useCallback(async () => {
     try {
-      const res = await apiFetch<{ data: AdminUser[] }>('/api/proktor/admins', {
-        scope: 'admin',
-      });
-      setAdmins(res.data || []);
+      const data = await listAdmins();
+      setAdmins(data);
     } catch {
       // ignore
     }
@@ -60,17 +63,15 @@ export const PengaturanProktorTab: React.FC<PengaturanProktorTabProps> = ({
     setSavingSettings(true);
     setMessage(null);
     try {
-      const res = await apiFetch<{ data: PengaturanMadrasah }>('/api/proktor/pengaturan', {
-        method: 'PUT',
-        scope: 'admin',
-        body: JSON.stringify({
-          nama_madrasah: namaMadrasah.trim(),
-          tahun_ajaran: tahunAjaran.trim(),
-          logo_base64: logoBase64,
-        }),
+      const updated = await updatePengaturanMadrasah({
+        nama_madrasah: namaMadrasah.trim(),
+        tahun_ajaran: tahunAjaran.trim(),
+        logo_base64: logoBase64,
       });
-      onUpdatedPengaturan(res.data);
-      setMessage('Identitas madrasah, tahun ajaran, dan logo berhasil disimpan dan langsung diterapkan.');
+      onUpdatedPengaturan(updated);
+      setMessage(
+        'Identitas madrasah, tahun ajaran, dan logo berhasil disimpan dan langsung diterapkan.'
+      );
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.');
     } finally {
@@ -82,14 +83,10 @@ export const PengaturanProktorTab: React.FC<PengaturanProktorTabProps> = ({
     e.preventDefault();
     setMessage(null);
     try {
-      await apiFetch('/api/proktor/admins', {
-        method: 'POST',
-        scope: 'admin',
-        body: JSON.stringify({
-          email: newEmail.trim(),
-          nama: newNama.trim(),
-          role: newRole,
-        }),
+      await addOrUpdateAdmin({
+        email: newEmail.trim(),
+        nama: newNama.trim(),
+        role: newRole,
       });
       setNewEmail('');
       setNewNama('');
@@ -104,10 +101,7 @@ export const PengaturanProktorTab: React.FC<PengaturanProktorTabProps> = ({
   const handleRemoveAdmin = async (email: string) => {
     setMessage(null);
     try {
-      await apiFetch(`/api/proktor/admins/${encodeURIComponent(email)}`, {
-        method: 'DELETE',
-        scope: 'admin',
-      });
+      await removeAdmin(email);
       setMessage(`Akses ${email} berhasil dicabut.`);
       await loadAdmins();
     } catch (err) {
@@ -277,31 +271,34 @@ export const PengaturanProktorTab: React.FC<PengaturanProktorTabProps> = ({
         </div>
       </div>
 
-      {/* 3. Cloudflare Free Tier Capacity Summary */}
+      {/* 3. Firebase Firestore Architecture & Quota Summary */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
         <h3 className="text-sm font-bold text-slate-900">
-          Optimasi Kapasitas Cloudflare Workers & D1 Free Tier
+          Arsitektur & Efisiensi Database Firebase Firestore
         </h3>
         <div className="grid grid-cols-1 gap-4 text-xs text-slate-600 sm:grid-cols-3">
           <div>
-            <div className="font-semibold text-slate-900">1 Baris JSON per Siswa</div>
+            <div className="font-semibold text-slate-900">1 Dokumen Paket Soal (Tanpa Kunci)</div>
             <p className="mt-1">
-              Batch sinkronisasi tiap 4 jawaban atau 35 detik hanya menulis 1 baris D1 per batch
-              (est. ~15.000 writes/hari untuk 250 siswa — jauh di bawah batas 100.000/hari).
+              Seluruh butir soal ujian dipublikasikan ke{' '}
+              <code className="font-mono">paket_soal_publik</code> tanpa kunci jawaban sehingga
+              siswa hanya membutuhkan 1 operasi baca saat memulai tes.
             </p>
           </div>
           <div>
-            <div className="font-semibold text-slate-900">Indeks Komposit D1</div>
+            <div className="font-semibold text-slate-900">Batch Sinkronisasi & Luring</div>
             <p className="mt-1">
-              Seluruh query login, bank soal, dan monitor proktor memanfaatkan indeks pada{' '}
-              <code className="font-mono">schema.sql</code> dengan proyeksi kolom ringan.
+              Jawaban peserta disinkronkan tiap 4 perubahan atau 35 detik dengan cadangan{' '}
+              <code className="font-mono">localStorage</code> agar hemat kuota tulis Firestore dan
+              aman saat sinyal terputus.
             </p>
           </div>
           <div>
-            <div className="font-semibold text-slate-900">Media Adaptif R2 / WebP</div>
+            <div className="font-semibold text-slate-900">Pengawasan Real-Time & Kunci 1:1</div>
             <p className="mt-1">
-              Otomatis menyimpan gambar ke Cloudflare R2 bila bucket diikat di{' '}
-              <code className="font-mono">wrangler.toml</code>, atau WebP terkompresi di D1.
+              Ruang Proktor Live memantau status siswa secara langsung via{' '}
+              <code className="font-mono">onSnapshot</code> dan menegakkan kunci perangkat 1 akun
+              di lapisan <code className="font-mono">firestore.rules</code>.
             </p>
           </div>
         </div>

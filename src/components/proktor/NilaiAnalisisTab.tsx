@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BarChart3, CheckSquare, FileSpreadsheet, Save } from 'lucide-react';
+import {
+  getAnalisisButirData,
+  getKoreksiUraianData,
+  getRekapNilaiData,
+  type KoreksiSubmission,
+  saveEssayScore,
+} from '../../services/firestoreCbt';
 import type {
   AnalisisButirRow,
   BankSoal,
@@ -7,24 +14,12 @@ import type {
   PengaturanMadrasah,
   RekapNilaiRow,
 } from '../../types/cbt';
-import { apiFetch } from '../../utils/api';
 import { exportRekapNilaiExcel } from '../../utils/docTransfer';
 import { AcademicText } from '../AcademicText';
 
 interface NilaiAnalisisTabProps {
   jadwalList: JadwalUjian[];
   pengaturan: PengaturanMadrasah;
-}
-
-interface KoreksiSubmission {
-  nisn: string;
-  nama: string;
-  kelas: string;
-  status_ujian: string;
-  nilai_objektif: number;
-  nilai_akhir: number;
-  jawaban: Record<string, unknown>;
-  skor_uraian: Record<string, number>;
 }
 
 export const NilaiAnalisisTab: React.FC<NilaiAnalisisTabProps> = ({ jadwalList, pengaturan }) => {
@@ -59,33 +54,24 @@ export const NilaiAnalisisTab: React.FC<NilaiAnalisisTabProps> = ({ jadwalList, 
   const loadData = useCallback(async () => {
     if (!selectedJadwalId) return;
     if (subTab === 'koreksi') {
-      const res = await apiFetch<{ uraian_soal: BankSoal[]; submissions: KoreksiSubmission[] }>(
-        `/api/proktor/koreksi/${selectedJadwalId}`,
-        { scope: 'admin' }
-      );
-      setUraianSoal(res.uraian_soal || []);
-      setSubmissions(res.submissions || []);
+      const res = await getKoreksiUraianData(selectedJadwalId);
+      setUraianSoal(res.uraian_soal);
+      setSubmissions(res.submissions);
       const initialInputs: Record<string, string> = {};
-      for (const sub of res.submissions || []) {
-        for (const s of res.uraian_soal || []) {
+      for (const sub of res.submissions) {
+        for (const s of res.uraian_soal) {
           const val = sub.skor_uraian[s.id];
           initialInputs[`${sub.nisn}_${s.id}`] = val !== undefined ? String(val) : '';
         }
       }
       setScoreInputs(initialInputs);
     } else if (subTab === 'analisis') {
-      const res = await apiFetch<{ total_peserta: number; rows: AnalisisButirRow[] }>(
-        `/api/proktor/analisis/${selectedJadwalId}`,
-        { scope: 'admin' }
-      );
-      setAnalisisRows(res.rows || []);
-      setAnalisisPeserta(res.total_peserta || 0);
+      const res = await getAnalisisButirData(selectedJadwalId);
+      setAnalisisRows(res.rows);
+      setAnalisisPeserta(res.total_peserta);
     } else {
-      const res = await apiFetch<{ rows: RekapNilaiRow[] }>(
-        `/api/proktor/rekap/${selectedJadwalId}`,
-        { scope: 'admin' }
-      );
-      setRekapRows(res.rows || []);
+      const rows = await getRekapNilaiData(selectedJadwalId);
+      setRekapRows(rows);
     }
   }, [selectedJadwalId, subTab]);
 
@@ -104,26 +90,22 @@ export const NilaiAnalisisTab: React.FC<NilaiAnalisisTabProps> = ({ jadwalList, 
     setSavingKey(key);
     setFeedback(null);
     try {
-      const res = await apiFetch<{ scores: { nilai_akhir: number } }>(
-        `/api/proktor/koreksi/${selectedJadwalId}/nilai`,
-        {
-          method: 'POST',
-          scope: 'admin',
-          body: JSON.stringify({ nisn, id_soal: idSoal, skor: num }),
-        }
-      );
+      const scores = await saveEssayScore(selectedJadwalId, nisn, idSoal, num);
       setSubmissions((prev) =>
         prev.map((sub) =>
           sub.nisn === nisn
             ? {
                 ...sub,
                 skor_uraian: { ...sub.skor_uraian, [idSoal]: num },
-                nilai_akhir: res.scores.nilai_akhir,
+                nilai_objektif: scores.nilai_objektif,
+                nilai_akhir: scores.nilai_akhir,
               }
             : sub
         )
       );
-      setFeedback(`Skor uraian disimpan. Nilai akhir otomatis diperbarui menjadi ${res.scores.nilai_akhir.toFixed(2)}.`);
+      setFeedback(
+        `Skor uraian disimpan. Nilai akhir otomatis diperbarui menjadi ${scores.nilai_akhir.toFixed(2)}.`
+      );
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Gagal menyimpan skor uraian.');
     } finally {

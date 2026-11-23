@@ -9,25 +9,16 @@ import {
   ShieldAlert,
   Unlock,
 } from 'lucide-react';
+import {
+  forceFinishStudentAttempt,
+  type LiveMonitorSnapshot,
+  subscribeLiveMonitor,
+  unlockAndResetStudentAttempt,
+} from '../../services/firestoreCbt';
 import type { JadwalUjian, MonitorRow } from '../../types/cbt';
-import { apiFetch } from '../../utils/api';
 
 interface LiveMonitorTabProps {
   jadwalList: JadwalUjian[];
-}
-
-interface MonitorResponse {
-  jadwal: JadwalUjian;
-  total_soal: number;
-  summary: {
-    total_peserta: number;
-    berlangsung: number;
-    terkunci: number;
-    selesai: number;
-    belum_mulai: number;
-  };
-  rows: MonitorRow[];
-  server_time: number;
 }
 
 function formatSec(sec: number): string {
@@ -44,9 +35,10 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
   }, [jadwalList]);
 
   const [selectedJadwalId, setSelectedJadwalId] = useState(defaultId);
-  const [data, setData] = useState<MonitorResponse | null>(null);
+  const [data, setData] = useState<LiveMonitorSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
-  const [pollingActive, setPollingActive] = useState(true);
+  const [liveStreamActive, setLiveStreamActive] = useState(true);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [kelasFilter, setKelasFilter] = useState('SEMUA');
   const [statusFilter, setStatusFilter] = useState('SEMUA');
   const [search, setSearch] = useState('');
@@ -57,35 +49,28 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
     if (!selectedJadwalId && defaultId) setSelectedJadwalId(defaultId);
   }, [defaultId, selectedJadwalId]);
 
-  const fetchMonitor = useCallback(async () => {
-    if (!selectedJadwalId) return;
+  // Real-time Firestore onSnapshot subscription
+  useEffect(() => {
+    if (!selectedJadwalId || !liveStreamActive) return;
     setLoading(true);
-    try {
-      const res = await apiFetch<MonitorResponse>(`/api/proktor/monitor/${selectedJadwalId}`, {
-        scope: 'admin',
-      });
-      setData(res);
-    } catch {
-      // keep last snapshot on transient error
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedJadwalId]);
-
-  useEffect(() => {
-    void fetchMonitor();
-  }, [fetchMonitor]);
-
-  // Smart polling every 8 seconds (optimized lightweight projection for Cloudflare D1 Free Tier)
-  useEffect(() => {
-    if (!pollingActive || !selectedJadwalId) return;
-    const id = window.setInterval(() => {
-      if (!document.hidden) {
-        void fetchMonitor();
+    const unsub = subscribeLiveMonitor(
+      selectedJadwalId,
+      (snapshot) => {
+        setData(snapshot);
+        setLoading(false);
+      },
+      (err) => {
+        setLoading(false);
+        setFeedback(`Gagal memuat stream real-time: ${err.message}`);
       }
-    }, 8000);
-    return () => window.clearInterval(id);
-  }, [pollingActive, selectedJadwalId, fetchMonitor]);
+    );
+    return () => unsub();
+  }, [selectedJadwalId, liveStreamActive, refreshNonce]);
+
+  const handleManualReload = useCallback(() => {
+    setLiveStreamActive(true);
+    setRefreshNonce((n) => n + 1);
+  }, []);
 
   const kelasOptions = useMemo(() => {
     const set = new Set<string>();
@@ -110,13 +95,8 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
     setBusyNisn(row.nisn);
     setFeedback(null);
     try {
-      await apiFetch(`/api/proktor/monitor/${selectedJadwalId}/unlock`, {
-        method: 'POST',
-        scope: 'admin',
-        body: JSON.stringify({ nisn: row.nisn }),
-      });
+      await unlockAndResetStudentAttempt(selectedJadwalId, row.nisn);
       setFeedback(`Kunci & sesi login ${row.nama} berhasil dibuka tanpa menghapus jawaban.`);
-      await fetchMonitor();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Gagal membuka kunci peserta.');
     } finally {
@@ -129,13 +109,8 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
     setBusyNisn(row.nisn);
     setFeedback(null);
     try {
-      await apiFetch(`/api/proktor/monitor/${selectedJadwalId}/force-finish`, {
-        method: 'POST',
-        scope: 'admin',
-        body: JSON.stringify({ nisn: row.nisn }),
-      });
+      await forceFinishStudentAttempt(selectedJadwalId, row.nisn);
       setFeedback(`Ujian ${row.nama} berhasil diselesaikan paksa dan skor objektif dihitung.`);
-      await fetchMonitor();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Gagal menyelesaikan paksa.');
     } finally {
@@ -178,20 +153,20 @@ export const LiveMonitorTab: React.FC<LiveMonitorTabProps> = ({ jadwalList }) =>
 
           <button
             type="button"
-            onClick={() => setPollingActive((p) => !p)}
+            onClick={() => setLiveStreamActive((p) => !p)}
             className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-              pollingActive
+              liveStreamActive
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
             }`}
           >
-            {pollingActive ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            {pollingActive ? 'Auto-Poll 8d Aktif' : 'Polling Dijeda'}
+            {liveStreamActive ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            {liveStreamActive ? 'Live Real-Time Aktif' : 'Stream Dijeda'}
           </button>
 
           <button
             type="button"
-            onClick={() => void fetchMonitor()}
+            onClick={handleManualReload}
             className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />

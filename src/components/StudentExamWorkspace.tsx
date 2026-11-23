@@ -13,8 +13,13 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { auth } from '../firebase';
+import {
+  getStudentAttemptStatus,
+  submitStudentExam,
+  syncStudentExam,
+} from '../services/firestoreCbt';
 import type { BankSoal, JadwalUjian, PengaturanMadrasah, StatusUjian } from '../types/cbt';
-import { apiFetch } from '../utils/api';
 import { seededShuffle } from '../utils/prng';
 import { MadrasahLogo } from './MadrasahLogo';
 import { type FontScale, QuestionRenderer } from './QuestionRenderer';
@@ -129,8 +134,8 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [checkingUnlock, setCheckingUnlock] = useState(false);
   const [finishedSummary, setFinishedSummary] = useState<{
-    nilai_objektif: number;
-    nilai_akhir: number;
+    nilai_objektif?: number;
+    nilai_akhir?: number;
     has_uraian: boolean;
     terjawab: number;
     total_soal: number;
@@ -178,19 +183,14 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
       }
 
       try {
-        const res = await apiFetch<{
-          status_ujian: StatusUjian;
-          pelanggaran_tab: number;
-        }>('/api/ujian/sync', {
-          method: 'POST',
-          scope: 'student',
-          body: JSON.stringify({
-            jawaban: st.jawaban,
-            ragu: st.ragu,
-            sisa_waktu_detik: st.sisaDetik,
-            pelanggaran_tab: overridePelanggaran ?? st.pelanggaran,
-            status_ujian: overrideStatus ?? st.statusUjian,
-          }),
+        const res = await syncStudentExam({
+          jadwalId: jadwal.id,
+          nisn: siswa.nisn,
+          jawaban: st.jawaban,
+          ragu: st.ragu,
+          sisa_waktu_detik: st.sisaDetik,
+          pelanggaran_tab: overridePelanggaran ?? st.pelanggaran,
+          status_ujian: overrideStatus ?? st.statusUjian,
         });
         changesSinceSyncRef.current = 0;
         pendingSyncRef.current = false;
@@ -205,7 +205,7 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
         if (!navigator.onLine) setIsOffline(true);
       }
     },
-    [isDemo]
+    [isDemo, jadwal.id, siswa.nisn]
   );
 
   // Offline / Online listeners: flush queued sync when reconnected
@@ -225,7 +225,7 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     };
   }, [syncToServer]);
 
-  // Periodic batch sync every 35 seconds (Cloudflare D1 Free Tier write optimization)
+  // Periodic batch sync every 35 seconds (Firestore write quota optimization)
   useEffect(() => {
     if (isDemo || statusUjian !== 'berlangsung') return;
     const id = window.setInterval(() => {
@@ -299,21 +299,14 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     }
 
     try {
-      const res = await apiFetch<{
-        nilai_objektif: number;
-        nilai_akhir: number;
-        has_uraian: boolean;
-        terjawab: number;
-        total_soal: number;
-      }>('/api/ujian/submit', {
-        method: 'POST',
-        scope: 'student',
-        body: JSON.stringify({
-          jawaban: st.jawaban,
-          ragu: st.ragu,
-          sisa_waktu_detik: st.sisaDetik,
-          pelanggaran_tab: st.pelanggaran,
-        }),
+      const res = await submitStudentExam({
+        jadwalId: jadwal.id,
+        nisn: siswa.nisn,
+        jawaban: st.jawaban,
+        ragu: st.ragu,
+        sisa_waktu_detik: st.sisaDetik,
+        pelanggaran_tab: st.pelanggaran,
+        soalList: orderedSoal,
       });
       localStorage.removeItem(draftStorageKey);
       setStatusUjian('selesai');
@@ -327,7 +320,7 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     } finally {
       setSubmitting(false);
     }
-  }, [submitting, isDemo, orderedSoal, draftStorageKey]);
+  }, [submitting, isDemo, orderedSoal, draftStorageKey, jadwal.id, siswa.nisn]);
 
   // Real-time countdown timer (drift-corrected 1s tick, auto-submit at 00:00)
   useEffect(() => {
@@ -419,10 +412,8 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
     }
     setCheckingUnlock(true);
     try {
-      const res = await apiFetch<{ status_ujian: StatusUjian; pelanggaran_tab: number }>(
-        '/api/ujian/status',
-        { scope: 'student' }
-      );
+      const uid = auth.currentUser?.uid || '';
+      const res = await getStudentAttemptStatus(jadwal.id, siswa.nisn, uid);
       if (res.status_ujian === 'berlangsung') {
         setPelanggaran(res.pelanggaran_tab || 0);
         setStatusUjian('berlangsung');
@@ -430,7 +421,6 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
         setStatusUjian('selesai');
       }
     } catch {
-      // If session was reset by Proktor, return to login so student can re-login cleanly
       onExit();
     } finally {
       setCheckingUnlock(false);
@@ -538,19 +528,30 @@ export const StudentExamWorkspace: React.FC<StudentExamWorkspaceProps> = ({
           </div>
 
           {finishedSummary && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-1">
-              <div className="flex items-baseline justify-between">
-                <span className="text-xs font-semibold text-slate-700">
-                  Skor Sementara (Soal Objektif)
-                </span>
-                <span className="font-mono text-2xl font-bold text-emerald-700 tabular-nums">
-                  {finishedSummary.nilai_objektif.toFixed(2)}
-                </span>
-              </div>
-              {finishedSummary.has_uraian && (
-                <p className="text-xs text-slate-600">
-                  Paket ujian ini memuat soal Uraian. Nilai akhir akan otomatis diperbarui setelah
-                  Guru/Proktor menyelesaikan koreksi uraian.
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-1.5">
+              {typeof finishedSummary.nilai_objektif === 'number' ? (
+                <>
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-xs font-semibold text-slate-700">
+                      Skor Simulasi (Soal Objektif)
+                    </span>
+                    <span className="font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+                      {finishedSummary.nilai_objektif.toFixed(2)}
+                    </span>
+                  </div>
+                  {finishedSummary.has_uraian && (
+                    <p className="text-xs text-slate-600">
+                      Paket simulasi ini memuat soal Uraian yang dinilai oleh Guru/Proktor pada
+                      ujian sesungguhnya.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  Seluruh jawaban Anda telah tercatat aman di database Firestore.{' '}
+                  {finishedSummary.has_uraian
+                    ? 'Paket ujian ini memuat soal Uraian; nilai akhir akan dihitung otomatis setelah Guru/Proktor menyelesaikan koreksi.'
+                    : 'Nilai ujian akan diumumkan melalui rekap resmi Proktor Madrasah.'}
                 </p>
               )}
             </div>

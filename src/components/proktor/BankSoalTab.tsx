@@ -15,8 +15,16 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  bulkImportBankSoal,
+  createBankSoal,
+  deleteBankSoal,
+  duplicateBankSoal,
+  listBankSoal,
+  reorderBankSoal,
+  updateBankSoal,
+} from '../../services/firestoreCbt';
 import type { BankSoal, JadwalUjian, TipeSoal } from '../../types/cbt';
-import { apiFetch } from '../../utils/api';
 import {
   downloadTemplateSoalExcel,
   downloadTemplateSoalWord,
@@ -108,10 +116,8 @@ export const BankSoalTab: React.FC<BankSoalTabProps> = ({ jadwalList, onRefreshJ
     if (!selectedJadwalId) return;
     setLoading(true);
     try {
-      const res = await apiFetch<{ data: BankSoal[] }>(`/api/proktor/soal/${selectedJadwalId}`, {
-        scope: 'admin',
-      });
-      setSoalList(res.data || []);
+      const data = await listBankSoal(selectedJadwalId);
+      setSoalList(data);
     } finally {
       setLoading(false);
     }
@@ -197,14 +203,14 @@ export const BankSoalTab: React.FC<BankSoalTabProps> = ({ jadwalList, onRefreshJ
   const handleImageUpload = async (file: File) => {
     try {
       const compressed = await compressImageFile(file, 900, 680, 0.78);
-      const res = await apiFetch<{ url: string }>('/api/proktor/media', {
-        method: 'POST',
-        scope: 'admin',
-        body: JSON.stringify({ dataUrl: compressed }),
-      });
-      setGambarUrl(res.url);
+      if (compressed.length > 440_000) {
+        const smaller = await compressImageFile(file, 640, 480, 0.65);
+        setGambarUrl(smaller);
+      } else {
+        setGambarUrl(compressed);
+      }
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Gagal mengunggah gambar.');
+      setMessage(err instanceof Error ? err.message : 'Gagal memproses gambar.');
     }
   };
 
@@ -252,18 +258,10 @@ export const BankSoalTab: React.FC<BankSoalTabProps> = ({ jadwalList, onRefreshJ
 
     try {
       if (editingId) {
-        await apiFetch(`/api/proktor/soal/${editingId}`, {
-          method: 'PUT',
-          scope: 'admin',
-          body: JSON.stringify(payload),
-        });
+        await updateBankSoal(editingId, payload);
         setMessage(`Soal nomor ${nomor} berhasil diperbarui.`);
       } else {
-        await apiFetch('/api/proktor/soal', {
-          method: 'POST',
-          scope: 'admin',
-          body: JSON.stringify(payload),
-        });
+        await createBankSoal(payload);
         setMessage(`Soal nomor ${nomor} berhasil ditambahkan.`);
       }
       await loadSoal();
@@ -285,12 +283,8 @@ export const BankSoalTab: React.FC<BankSoalTabProps> = ({ jadwalList, onRefreshJ
     }
     setImporting(true);
     try {
-      const res = await apiFetch<{ inserted: number }>('/api/proktor/soal/bulk', {
-        method: 'POST',
-        scope: 'admin',
-        body: JSON.stringify({ id_ujian: selectedJadwalId, items }),
-      });
-      setMessage(`Berhasil mengimpor ${res.inserted} soal dari ${sourceLabel}.`);
+      const inserted = await bulkImportBankSoal(selectedJadwalId, items);
+      setMessage(`Berhasil mengimpor ${inserted} soal dari ${sourceLabel}.`);
       setPasteText('');
       setPanelMode('list');
       await loadSoal();
@@ -328,23 +322,21 @@ export const BankSoalTab: React.FC<BankSoalTabProps> = ({ jadwalList, onRefreshJ
 
   const handleReorder = async () => {
     if (!selectedJadwalId) return;
-    await apiFetch(`/api/proktor/soal/${selectedJadwalId}/reorder`, {
-      method: 'POST',
-      scope: 'admin',
-    });
+    await reorderBankSoal(selectedJadwalId);
     setMessage('Nomor soal berhasil diurutkan ulang secara otomatis (1..N).');
     await loadSoal();
   };
 
-  const handleDuplicate = async (id: string) => {
-    await apiFetch(`/api/proktor/soal/${id}/duplicate`, { method: 'POST', scope: 'admin' });
+  const handleDuplicate = async (soal: BankSoal) => {
+    await duplicateBankSoal(soal);
     setMessage('Soal berhasil diduplikasi.');
     await loadSoal();
     await onRefreshJadwal();
   };
 
   const handleDelete = async (id: string) => {
-    await apiFetch(`/api/proktor/soal/${id}`, { method: 'DELETE', scope: 'admin' });
+    if (!selectedJadwalId) return;
+    await deleteBankSoal(id, selectedJadwalId);
     setMessage('Soal berhasil dihapus.');
     await loadSoal();
     await onRefreshJadwal();
@@ -966,7 +958,7 @@ export const BankSoalTab: React.FC<BankSoalTabProps> = ({ jadwalList, onRefreshJ
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleDuplicate(s.id)}
+                      onClick={() => void handleDuplicate(s)}
                       title="Duplikat Soal"
                       className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-100"
                     >

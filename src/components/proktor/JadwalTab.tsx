@@ -1,7 +1,12 @@
 import React, { useState } from 'react';
 import { Copy, Edit3, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  createJadwalUjian,
+  deleteJadwalUjian,
+  regenerateJadwalToken,
+  updateJadwalUjian,
+} from '../../services/firestoreCbt';
 import type { JadwalUjian, StatusJadwal } from '../../types/cbt';
-import { apiFetch } from '../../utils/api';
 
 interface JadwalTabProps {
   jadwalList: JadwalUjian[];
@@ -65,18 +70,10 @@ export const JadwalTab: React.FC<JadwalTabProps> = ({ jadwalList, onRefresh }) =
         status: form.status,
       };
       if (form.id) {
-        await apiFetch(`/api/proktor/jadwal/${form.id}`, {
-          method: 'PUT',
-          scope: 'admin',
-          body: JSON.stringify(payload),
-        });
+        await updateJadwalUjian(form.id, payload);
         setMessage('Jadwal ujian berhasil diperbarui.');
       } else {
-        await apiFetch('/api/proktor/jadwal', {
-          method: 'POST',
-          scope: 'admin',
-          body: JSON.stringify(payload),
-        });
+        await createJadwalUjian(payload);
         setMessage('Jadwal ujian baru berhasil dibuat.');
       }
       setFormOpen(false);
@@ -89,28 +86,33 @@ export const JadwalTab: React.FC<JadwalTabProps> = ({ jadwalList, onRefresh }) =
   };
 
   const handleChangeStatus = async (j: JadwalUjian, status: StatusJadwal) => {
-    await apiFetch(`/api/proktor/jadwal/${j.id}`, {
-      method: 'PUT',
-      scope: 'admin',
-      body: JSON.stringify({ status }),
-    });
-    await onRefresh();
+    try {
+      await updateJadwalUjian(j.id, { status });
+      await onRefresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Gagal mengubah status jadwal.');
+    }
   };
 
   const handleGenerateToken = async (j: JadwalUjian) => {
-    const res = await apiFetch<{ token: string }>(`/api/proktor/jadwal/${j.id}/token`, {
-      method: 'POST',
-      scope: 'admin',
-    });
-    setMessage(`Token baru untuk ${j.nama_ujian}: ${res.token}`);
-    await onRefresh();
+    try {
+      const token = await regenerateJadwalToken(j.id);
+      setMessage(`Token baru untuk ${j.nama_ujian}: ${token}`);
+      await onRefresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Gagal memperbarui token.');
+    }
   };
 
   const handleDelete = async (id: string) => {
-    await apiFetch(`/api/proktor/jadwal/${id}`, { method: 'DELETE', scope: 'admin' });
-    setDeleteConfirmId(null);
-    setMessage('Jadwal ujian berhasil dihapus.');
-    await onRefresh();
+    try {
+      await deleteJadwalUjian(id);
+      setDeleteConfirmId(null);
+      setMessage('Jadwal ujian berhasil dihapus.');
+      await onRefresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Gagal menghapus jadwal.');
+    }
   };
 
   const copyToken = async (token: string) => {

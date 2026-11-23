@@ -10,8 +10,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { listJadwalUjian } from '../../services/firestoreCbt';
 import type { AdminUser, JadwalUjian, PengaturanMadrasah } from '../../types/cbt';
-import { apiFetch, setAdminToken } from '../../utils/api';
 import { MadrasahLogo } from '../MadrasahLogo';
 import { BankSoalTab } from './BankSoalTab';
 import { JadwalTab } from './JadwalTab';
@@ -50,12 +50,10 @@ export const ProktorDashboard: React.FC<ProktorDashboardProps> = ({
 
   const loadJadwal = useCallback(async () => {
     try {
-      const res = await apiFetch<{ data: JadwalUjian[] }>('/api/proktor/jadwal', {
-        scope: 'admin',
-      });
-      setJadwalList(res.data || []);
+      const data = await listJadwalUjian();
+      setJadwalList(data);
     } catch {
-      // handled on session expiry
+      // error boundary or inline feedback handles failures
     }
   }, []);
 
@@ -64,12 +62,6 @@ export const ProktorDashboard: React.FC<ProktorDashboardProps> = ({
   }, [loadJadwal]);
 
   const handleLogout = async () => {
-    try {
-      await apiFetch('/api/auth/proktor/logout', { method: 'POST', scope: 'admin' });
-    } catch {
-      // ignore
-    }
-    setAdminToken(null);
     onLogout();
   };
 
