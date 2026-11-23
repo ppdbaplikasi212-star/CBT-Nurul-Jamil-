@@ -1,0 +1,127 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-arabic: "Amiri", "Traditional Arabic", "Scheherazade New", serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.font-arabic,
+.arabic-inline,
+.arabic-block {
+  font-family: var(--font-arabic);
+  direction: rtl;
+  unicode-bidi: isolate;
+}
+
+.arabic-inline {
+  font-size: 1.25em;
+  line-height: 1.9;
+}
+
+.arabic-block {
+  display: block;
+  text-align: right;
+  font-size: 1.45em;
+  line-height: 2.1;
+  margin: 0.5rem 0;
+}
+
+.academic-prose p {
+  margin-bottom: 0.65rem;
+}
+
+.academic-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.academic-prose .katex-display {
+  margin: 0.75rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+
+.academic-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75rem 0;
+}
+
+.academic-prose th,
+.academic-prose td {
+  border: 1px solid #cbd5e1;
+  padding: 0.5rem 0.75rem;
+}
+
+@keyframes cbtPulseUrgent {
+  0%, 100% {
+    background-color: #dc2626;
+    color: #ffffff;
+  }
+  50% {
+    background-color: #991b1b;
+    color: #fef2f2;
+  }
+}
+
+.timer-urgent {
+  animation: cbtPulseUrgent 1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timer-urgent {
+    animation: none;
+    background-color: #dc2626;
+    color: #ffffff;
+  }
+}
+
+/* ============================================================================
+   A4 Print Stylesheet — Cetak Kartu Ujian Bersih Tanpa Navigasi
+   ============================================================================ */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

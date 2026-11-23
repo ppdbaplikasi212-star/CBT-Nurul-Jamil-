@@ -1,0 +1,36 @@
+#:schema node_modules/wrangler/config-schema.json
+name = "cbt-mtsn3-bombana"
+main = "worker/index.ts"
+compatibility_date = "2025-05-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Penyajian aset statis SPA React + Vite (Workers Assets) dengan SPA fallback
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Database Utama Cloudflare D1 (Serverless SQLite)
+# Jalankan: npx wrangler d1 create cbt-mtsn3-bombana-db
+# Lalu ganti database_id di bawah dengan ID yang diberikan Cloudflare.
+[[d1_databases]]
+binding = "DB"
+database_name = "cbt-mtsn3-bombana-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# Opsional: Cloudflare R2 untuk media soal berukuran besar.
+# Jika R2 tidak diikat, sistem otomatis mengompresi gambar ke WebP/JPEG Base64 ringan di D1.
+# [[r2_buckets]]
+# binding = "MEDIA_BUCKET"
+# bucket_name = "cbt-mtsn3-media"
+
+# Variabel Lingkungan Publik / Non-Rahasia
+[vars]
+GOOGLE_CLIENT_ID = ""
+SUPER_ADMIN_EMAIL = "admin@mtsn3bombana.sch.id"
+
+# ============================================================================
+# Rahasia Produksi (JANGAN ditulis di sini, atur lewat CLI Wrangler):
+#   npx wrangler secret put JWT_SECRET
+#   npx wrangler secret put PROKTOR_LOCAL_PASSCODE   # opsional cadangan darurat
+# ============================================================================

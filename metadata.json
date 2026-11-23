@@ -1,0 +1,6 @@
+{
+  "name": "CBT Asesmen Madrasah — MTsN 3 Bombana",
+  "description": "Aplikasi Computer-Based Testing (CBT) Asesmen Madrasah untuk MTsN 3 Bombana dengan arsitektur Cloudflare Workers, D1 SQLite, dukungan 5 tipe soal AKMI, KaTeX, teks Arab RTL, dan Ruang Proktor real-time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
