@@ -10,7 +10,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { listJadwalUjian } from '../../services/firestoreCbt';
+import { getPublicPengaturan, listJadwalUjian } from '../../services/firestoreCbt';
 import type { AdminUser, JadwalUjian, PengaturanMadrasah } from '../../types/cbt';
 import { MadrasahLogo } from '../MadrasahLogo';
 import { BankSoalTab } from './BankSoalTab';
@@ -213,7 +213,11 @@ export const ProktorDashboard: React.FC<ProktorDashboardProps> = ({
             <JadwalTab jadwalList={jadwalList} onRefresh={loadJadwal} />
           )}
           {activeTab === 'soal' && (
-            <BankSoalTab jadwalList={jadwalList} onRefreshJadwal={loadJadwal} />
+            <BankSoalTab
+              jadwalList={jadwalList}
+              pengaturan={pengaturan}
+              onRefreshJadwal={loadJadwal}
+            />
           )}
           {activeTab === 'peserta' && <PesertaTab pengaturan={pengaturan} />}
           {activeTab === 'nilai' && (
@@ -224,6 +228,11 @@ export const ProktorDashboard: React.FC<ProktorDashboardProps> = ({
               currentAdmin={admin}
               pengaturan={pengaturan}
               onUpdatedPengaturan={onUpdatedPengaturan}
+              onRestoredAll={async () => {
+                await loadJadwal();
+                const refreshed = await getPublicPengaturan(true);
+                onUpdatedPengaturan(refreshed);
+              }}
             />
           )}
         </main>

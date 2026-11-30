@@ -81,7 +81,10 @@ async function startServer() {
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: 'spa',
     });
     expressApp.use(vite.middlewares);
@@ -99,7 +102,7 @@ async function startServer() {
   }
 
   expressApp.listen(PORT, '0.0.0.0', () => {
-    console.log(`CBT Asesmen Madrasah — MTsN 3 Bombana berjalan di http://0.0.0.0:${PORT}`);
+    console.log(`CBT Asesmen Madrasah — MTs Nurul Jamil Bombana berjalan di http://0.0.0.0:${PORT}`);
   });
 }
 

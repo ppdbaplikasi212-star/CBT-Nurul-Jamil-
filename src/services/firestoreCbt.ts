@@ -16,6 +16,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   AdminRole,
@@ -1353,14 +1354,30 @@ export async function reorderBankSoal(jadwalId: string): Promise<void> {
 }
 
 // ============================================================================
-// 6. Proktor: Peserta CRUD & Reset Login
+// 6. Proktor: Peserta CRUD & Reset Login (With 10-Min Memory Cache)
 // ============================================================================
-export async function listPeserta(): Promise<UserSiswa[]> {
+const PESERTA_CACHE_TTL_MS = 10 * 60 * 1000;
+let cachedPesertaList: { data: UserSiswa[]; cachedAt: number } | null = null;
+
+export function invalidatePesertaCache(): void {
+  cachedPesertaList = null;
+}
+
+export async function listPeserta(forceRefresh = false): Promise<UserSiswa[]> {
+  if (
+    !forceRefresh &&
+    cachedPesertaList &&
+    Date.now() - cachedPesertaList.cachedAt < PESERTA_CACHE_TTL_MS
+  ) {
+    return cachedPesertaList.data;
+  }
   try {
     const snap = await getDocs(collection(db, 'users_siswa'));
-    return snap.docs
+    const sorted = snap.docs
       .map((d) => mapDocToUserSiswa(d.id, d.data()))
       .sort((a, b) => a.kelas.localeCompare(b.kelas) || a.nama.localeCompare(b.nama));
+    cachedPesertaList = { data: sorted, cachedAt: Date.now() };
+    return sorted;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'users_siswa');
   }
@@ -1431,6 +1448,7 @@ export async function savePeserta(input: {
     });
 
     await batch.commit();
+    invalidatePesertaCache();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users_siswa/${nisn}`);
   }
@@ -1476,6 +1494,7 @@ export async function bulkImportPeserta(
       handleFirestoreError(err, OperationType.WRITE, 'users_siswa');
     }
   }
+  invalidatePesertaCache();
   return count;
 }
 
@@ -1505,6 +1524,7 @@ export async function resetPesertaLogin(nisn: string): Promise<void> {
       }
     });
     await batch.commit();
+    invalidatePesertaCache();
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users_siswa/${nisn}`);
   }
@@ -1550,6 +1570,7 @@ export async function bulkResetPesertaLogin(nisnList: string[]): Promise<number>
       await batch.commit();
     }
 
+    invalidatePesertaCache();
     return nisnList.length;
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, 'users_siswa');
@@ -1567,6 +1588,7 @@ export async function deletePeserta(nisn: string): Promise<void> {
     }
     batch.delete(userRef);
     await batch.commit();
+    invalidatePesertaCache();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `users_siswa/${nisn}`);
   }
@@ -1589,117 +1611,164 @@ export interface LiveMonitorSnapshot {
   server_time: number;
 }
 
+function buildLiveMonitorSnapshot(
+  jadwal: JadwalUjian,
+  eligibleStudents: UserSiswa[],
+  attemptDocs: Array<Record<string, unknown>>
+): LiveMonitorSnapshot {
+  const totalSoal = Math.max(0, Number(jadwal.jumlah_soal ?? 0));
+  const attemptByNisn = new Map<string, Record<string, unknown>>();
+  attemptDocs.forEach((data) => {
+    attemptByNisn.set(String(data.nisn), data);
+  });
+
+  const summary = {
+    total_peserta: eligibleStudents.length,
+    berlangsung: 0,
+    terkunci: 0,
+    selesai: 0,
+    belum_mulai: 0,
+  };
+
+  const rows: MonitorRow[] = eligibleStudents.map((s) => {
+    const att = attemptByNisn.get(s.nisn);
+    if (!att) {
+      summary.belum_mulai++;
+      return {
+        nisn: s.nisn,
+        nama: s.nama,
+        kelas: s.kelas,
+        status_login: s.status_login,
+        status_ujian: 'belum_mulai',
+        terjawab: 0,
+        total_soal: totalSoal,
+        sisa_waktu_detik: jadwal.durasi_menit * 60,
+        pelanggaran_tab: 0,
+        nilai_akhir: 0,
+        last_sync: null,
+      };
+    }
+
+    const status = (att.status_ujian as StatusUjian) || 'berlangsung';
+    if (status === 'berlangsung') summary.berlangsung++;
+    else if (status === 'terkunci') summary.terkunci++;
+    else if (status === 'selesai') summary.selesai++;
+
+    const jawMap = (att.jawaban as Record<string, unknown>) || {};
+    const rawAnswered = countAnsweredQuestions(jawMap);
+    const terjawab = totalSoal > 0 ? Math.min(totalSoal, rawAnswered) : rawAnswered;
+    const hasActiveDeviceLock = Boolean(att.ownerUid) && status !== 'selesai';
+
+    return {
+      nisn: s.nisn,
+      nama: s.nama,
+      kelas: s.kelas,
+      status_login: hasActiveDeviceLock ? 1 : 0,
+      status_ujian: status,
+      terjawab,
+      total_soal: totalSoal,
+      sisa_waktu_detik: Number(att.sisa_waktu_detik ?? 0),
+      pelanggaran_tab: Number(att.pelanggaran_tab ?? 0),
+      nilai_akhir: Number(att.nilai_akhir ?? 0),
+      last_sync: tsToMs(att.updatedAt),
+    };
+  });
+
+  const rank: Record<MonitorRow['status_ujian'], number> = {
+    terkunci: 0,
+    berlangsung: 1,
+    selesai: 2,
+    belum_mulai: 3,
+  };
+  rows.sort(
+    (a, b) =>
+      rank[a.status_ujian] - rank[b.status_ujian] ||
+      a.kelas.localeCompare(b.kelas) ||
+      a.nama.localeCompare(b.nama)
+  );
+
+  return {
+    jadwal,
+    total_soal: totalSoal,
+    summary,
+    rows,
+    server_time: Date.now(),
+  };
+}
+
+/**
+ * Ultra-hemat on-demand snapshot for Ruang Proktor Live.
+ * Zero bank_soal reads (avoids reading heavy base64 images) & reuses 10-min cached users_siswa.
+ */
+export async function fetchLiveMonitorOnce(
+  jadwalId: string,
+  cachedJadwal?: JadwalUjian | null,
+  forceRefreshPeserta = false
+): Promise<LiveMonitorSnapshot | null> {
+  try {
+    const [jadwal, allStudents, attemptsSnap] = await Promise.all([
+      cachedJadwal && cachedJadwal.id === jadwalId
+        ? Promise.resolve(cachedJadwal)
+        : getDoc(doc(db, 'jadwal_ujian', jadwalId)).then((s) =>
+            s.exists() ? mapDocToJadwal(s.id, s.data()) : null
+          ),
+      listPeserta(forceRefreshPeserta),
+      getDocs(query(collection(db, 'jawaban_siswa'), where('id_ujian', '==', jadwalId))),
+    ]);
+
+    if (!jadwal) return null;
+
+    const eligibleStudents = allStudents.filter((s) =>
+      kelasMatchesTarget(s.kelas, jadwal.kelas_target)
+    );
+
+    return buildLiveMonitorSnapshot(
+      jadwal,
+      eligibleStudents,
+      attemptsSnap.docs.map((d) => d.data())
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'jawaban_siswa');
+  }
+}
+
 export function subscribeLiveMonitor(
   jadwalId: string,
   onData: (snapshot: LiveMonitorSnapshot) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  cachedJadwal?: JadwalUjian | null
 ): Unsubscribe {
   let cancelled = false;
   let unsubscribeAttempts: Unsubscribe | null = null;
 
   (async () => {
     try {
-      const [jadwalSnap, allStudents, soalList] = await Promise.all([
-        getDoc(doc(db, 'jadwal_ujian', jadwalId)),
-        listPeserta(),
-        listBankSoal(jadwalId),
+      const [jadwal, allStudents] = await Promise.all([
+        cachedJadwal && cachedJadwal.id === jadwalId
+          ? Promise.resolve(cachedJadwal)
+          : getDoc(doc(db, 'jadwal_ujian', jadwalId)).then((s) =>
+              s.exists() ? mapDocToJadwal(s.id, s.data()) : null
+            ),
+        listPeserta(false),
       ]);
-      if (cancelled || !jadwalSnap.exists()) return;
+      if (cancelled || !jadwal) return;
 
-      const jadwal = mapDocToJadwal(jadwalSnap.id, jadwalSnap.data());
       const eligibleStudents = allStudents.filter((s) =>
         kelasMatchesTarget(s.kelas, jadwal.kelas_target)
       );
-      const validSoalIds = new Set(soalList.map((s) => s.id));
 
       const q = query(collection(db, 'jawaban_siswa'), where('id_ujian', '==', jadwalId));
       unsubscribeAttempts = onSnapshot(
         q,
         (attemptsSnap) => {
           if (cancelled) return;
-          const attemptByNisn = new Map<string, Record<string, unknown>>();
-          attemptsSnap.docs.forEach((d) => {
-            const data = d.data();
-            attemptByNisn.set(String(data.nisn), data);
-          });
-
-          const summary = {
-            total_peserta: eligibleStudents.length,
-            berlangsung: 0,
-            terkunci: 0,
-            selesai: 0,
-            belum_mulai: 0,
-          };
-
-          const rows: MonitorRow[] = eligibleStudents.map((s) => {
-            const att = attemptByNisn.get(s.nisn);
-            if (!att) {
-              summary.belum_mulai++;
-              return {
-                nisn: s.nisn,
-                nama: s.nama,
-                kelas: s.kelas,
-                status_login: s.status_login,
-                status_ujian: 'belum_mulai',
-                terjawab: 0,
-                total_soal: soalList.length,
-                sisa_waktu_detik: jadwal.durasi_menit * 60,
-                pelanggaran_tab: 0,
-                nilai_akhir: 0,
-                last_sync: null,
-              };
-            }
-
-            const status = (att.status_ujian as StatusUjian) || 'berlangsung';
-            if (status === 'berlangsung') summary.berlangsung++;
-            else if (status === 'terkunci') summary.terkunci++;
-            else if (status === 'selesai') summary.selesai++;
-
-            const jawMap = (att.jawaban as Record<string, unknown>) || {};
-            const uraianMap = (att.skor_uraian as Record<string, number>) || {};
-            const scores =
-              status === 'selesai'
-                ? calculateExamScores(soalList, jawMap, uraianMap)
-                : { nilai_akhir: Number(att.nilai_akhir || 0) };
-
-            const hasActiveDeviceLock = Boolean(att.ownerUid) && status !== 'selesai';
-
-            return {
-              nisn: s.nisn,
-              nama: s.nama,
-              kelas: s.kelas,
-              status_login: hasActiveDeviceLock ? 1 : 0,
-              status_ujian: status,
-              terjawab: countAnsweredQuestions(jawMap, validSoalIds),
-              total_soal: soalList.length,
-              sisa_waktu_detik: Number(att.sisa_waktu_detik ?? 0),
-              pelanggaran_tab: Number(att.pelanggaran_tab ?? 0),
-              nilai_akhir: scores.nilai_akhir,
-              last_sync: tsToMs(att.updatedAt),
-            };
-          });
-
-          // Sort: terkunci first, then berlangsung, selesai, belum_mulai
-          const rank: Record<MonitorRow['status_ujian'], number> = {
-            terkunci: 0,
-            berlangsung: 1,
-            selesai: 2,
-            belum_mulai: 3,
-          };
-          rows.sort(
-            (a, b) =>
-              rank[a.status_ujian] - rank[b.status_ujian] ||
-              a.kelas.localeCompare(b.kelas) ||
-              a.nama.localeCompare(b.nama)
+          onData(
+            buildLiveMonitorSnapshot(
+              jadwal,
+              eligibleStudents,
+              attemptsSnap.docs.map((d) => d.data())
+            )
           );
-
-          onData({
-            jadwal,
-            total_soal: soalList.length,
-            summary,
-            rows,
-            server_time: Date.now(),
-          });
         },
         (err) => {
           if (onError) onError(err);
@@ -2094,4 +2163,479 @@ export async function removeAdmin(email: string): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `admins/${clean}`);
   }
+}
+
+// ============================================================================
+// 10. Full Database Backup & Restore (.json) — Cross-Database Migration Safe
+// ============================================================================
+export interface BackupJawabanSiswaItem {
+  id: string;
+  id_ujian: string;
+  nisn: string;
+  nama: string;
+  kelas: string;
+  jawaban: Record<string, unknown>;
+  ragu: Record<string, boolean>;
+  sisa_waktu_detik: number;
+  pelanggaran_tab: number;
+  status_ujian: StatusUjian;
+  nilai_objektif: number;
+  skor_uraian: Record<string, number>;
+  nilai_akhir: number;
+}
+
+export interface CbtDatabaseBackup {
+  format: 'cbt_madrasah_backup_v1';
+  exportedAt: string;
+  sourceProjectId: string;
+  sourceDatabaseId: string;
+  pengaturan: PengaturanMadrasah;
+  admins: AdminUser[];
+  users_siswa: Array<{
+    nisn: string;
+    nama: string;
+    kelas: string;
+    password: string;
+  }>;
+  jadwal_ujian: JadwalUjian[];
+  bank_soal: BankSoal[];
+  jawaban_siswa: BackupJawabanSiswaItem[];
+}
+
+export interface RestoreSummary {
+  pengaturanRestored: boolean;
+  adminsRestored: number;
+  pesertaRestored: number;
+  jadwalRestored: number;
+  soalRestored: number;
+  jawabanRestored: number;
+}
+
+export async function exportDatabaseBackup(options: {
+  includeJawaban: boolean;
+  onProgress?: (status: string) => void;
+}): Promise<CbtDatabaseBackup> {
+  const report = options.onProgress || (() => {});
+
+  report('Membaca identitas madrasah & daftar proktor…');
+  const [pengaturan, admins] = await Promise.all([
+    getPublicPengaturan(true),
+    listAdmins(),
+  ]);
+
+  report('Membaca daftar peserta ujian…');
+  const peserta = await listPeserta(true);
+
+  report('Membaca seluruh jadwal ujian…');
+  const jadwalList = await listJadwalUjian();
+
+  report('Membaca seluruh bank soal (termasuk gambar & kunci)…');
+  let soalList: BankSoal[] = [];
+  try {
+    const soalSnap = await getDocs(collection(db, 'bank_soal'));
+    soalList = soalSnap.docs
+      .map((d) => mapDocToBankSoal(d.id, d.data()))
+      .sort((a, b) => a.id_ujian.localeCompare(b.id_ujian) || a.nomor - b.nomor);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'bank_soal');
+  }
+
+  let jawabanList: BackupJawabanSiswaItem[] = [];
+  if (options.includeJawaban) {
+    report('Membaca riwayat jawaban & nilai siswa…');
+    try {
+      const jawSnap = await getDocs(collection(db, 'jawaban_siswa'));
+      jawabanList = jawSnap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          id_ujian: String(data.id_ujian || ''),
+          nisn: String(data.nisn || ''),
+          nama: String(data.nama || ''),
+          kelas: String(data.kelas || ''),
+          jawaban: (data.jawaban as Record<string, unknown>) || {},
+          ragu: (data.ragu as Record<string, boolean>) || {},
+          sisa_waktu_detik: Number(data.sisa_waktu_detik ?? 0),
+          pelanggaran_tab: Number(data.pelanggaran_tab ?? 0),
+          status_ujian: (data.status_ujian as StatusUjian) || 'berlangsung',
+          nilai_objektif: Number(data.nilai_objektif ?? 0),
+          skor_uraian: (data.skor_uraian as Record<string, number>) || {},
+          nilai_akhir: Number(data.nilai_akhir ?? 0),
+        };
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'jawaban_siswa');
+    }
+  }
+
+  report('Menyusun file backup JSON…');
+  return {
+    format: 'cbt_madrasah_backup_v1',
+    exportedAt: new Date().toISOString(),
+    sourceProjectId: firebaseConfig.projectId,
+    sourceDatabaseId: firebaseConfig.firestoreDatabaseId,
+    pengaturan,
+    admins,
+    users_siswa: peserta.map((p) => ({
+      nisn: p.nisn,
+      nama: p.nama,
+      kelas: p.kelas,
+      password: p.password || '123456',
+    })),
+    jadwal_ujian: jadwalList,
+    bank_soal: soalList,
+    jawaban_siswa: jawabanList,
+  };
+}
+
+export function parseAndValidateBackupJson(rawText: string): CbtDatabaseBackup {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('File bukan format JSON yang valid.');
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Struktur file backup tidak valid.');
+  }
+
+  const obj = parsed as Partial<CbtDatabaseBackup>;
+  if (obj.format !== 'cbt_madrasah_backup_v1') {
+    throw new Error('File ini bukan file backup resmi CBT Madrasah (format tidak cocok).');
+  }
+
+  return {
+    format: 'cbt_madrasah_backup_v1',
+    exportedAt: String(obj.exportedAt || new Date().toISOString()),
+    sourceProjectId: String(obj.sourceProjectId || ''),
+    sourceDatabaseId: String(obj.sourceDatabaseId || ''),
+    pengaturan: obj.pengaturan || DEFAULT_PENGATURAN,
+    admins: Array.isArray(obj.admins) ? obj.admins : [],
+    users_siswa: Array.isArray(obj.users_siswa) ? obj.users_siswa : [],
+    jadwal_ujian: Array.isArray(obj.jadwal_ujian) ? obj.jadwal_ujian : [],
+    bank_soal: Array.isArray(obj.bank_soal) ? obj.bank_soal : [],
+    jawaban_siswa: Array.isArray(obj.jawaban_siswa) ? obj.jawaban_siswa : [],
+  };
+}
+
+export async function restoreDatabaseBackup(
+  backup: CbtDatabaseBackup,
+  options: {
+    includeAdmins: boolean;
+    includeJawaban: boolean;
+    currentRole: AdminRole;
+    onProgress?: (status: string) => void;
+  }
+): Promise<RestoreSummary> {
+  const report = options.onProgress || (() => {});
+  const summary: RestoreSummary = {
+    pengaturanRestored: false,
+    adminsRestored: 0,
+    pesertaRestored: 0,
+    jadwalRestored: 0,
+    soalRestored: 0,
+    jawabanRestored: 0,
+  };
+
+  // 1. Restore Pengaturan Madrasah
+  if (backup.pengaturan?.nama_madrasah) {
+    report('Memulihkan identitas & logo madrasah…');
+    await updatePengaturanMadrasah({
+      nama_madrasah: backup.pengaturan.nama_madrasah,
+      tahun_ajaran: backup.pengaturan.tahun_ajaran || '2026/2027',
+      logo_base64: backup.pengaturan.logo_base64 || '',
+    });
+    summary.pengaturanRestored = true;
+  }
+
+  // 2. Restore Admins / Proktor (Super Admin only per firestore.rules)
+  if (options.includeAdmins && options.currentRole === 'super_admin' && backup.admins.length > 0) {
+    report(`Memulihkan ${backup.admins.length} akun Proktor & Admin…`);
+    for (const adm of backup.admins) {
+      const email = String(adm.email || '').trim().toLowerCase();
+      const nama = String(adm.nama || '').trim().slice(0, 120);
+      const role: AdminRole = adm.role === 'super_admin' ? 'super_admin' : 'proktor';
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || nama.length < 2) continue;
+      await addOrUpdateAdmin({ email, nama, role });
+      summary.adminsRestored++;
+    }
+  }
+
+  // 3. Restore Users Siswa + Rebuild siswa_auth_lookup (status_login = 0 so ready on new DB)
+  if (backup.users_siswa.length > 0) {
+    for (let i = 0; i < backup.users_siswa.length; i += 100) {
+      const chunk = backup.users_siswa.slice(i, i + 100);
+      report(
+        `Memulihkan peserta ujian (${Math.min(i + chunk.length, backup.users_siswa.length)}/${backup.users_siswa.length})…`
+      );
+      const batch = writeBatch(db);
+      let chunkOps = 0;
+      for (const p of chunk) {
+        const nisn = String(p.nisn || '').trim();
+        const nama = String(p.nama || '').trim().slice(0, 120);
+        const kelas = String(p.kelas || 'IX-A').trim().slice(0, 32) || 'IX-A';
+        const password = String(p.password || '123456').trim().slice(0, 64);
+        if (!/^[a-zA-Z0-9_-]{4,32}$/.test(nisn) || nama.length < 2 || password.length < 3) {
+          continue;
+        }
+        const credHash = await computeCredHash(nisn, password);
+        batch.set(doc(db, 'users_siswa', nisn), {
+          nisn,
+          nama,
+          kelas,
+          password,
+          credHash,
+          status_login: 0,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'siswa_auth_lookup', credHash), {
+          nisn,
+          nama,
+          kelas,
+          updatedAt: serverTimestamp(),
+        });
+        chunkOps++;
+        summary.pesertaRestored++;
+      }
+      if (chunkOps > 0) {
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, 'users_siswa');
+        }
+      }
+    }
+    invalidatePesertaCache();
+  }
+
+  // 4. Restore Jadwal Ujian + token_lookup BEFORE bank_soal (rules require jadwal exists)
+  const restoredJadwalIds = new Set<string>();
+  if (backup.jadwal_ujian.length > 0) {
+    report(`Memulihkan ${backup.jadwal_ujian.length} jadwal ujian & token…`);
+    const existingJadwalSnap = await getDocs(collection(db, 'jadwal_ujian'));
+    const existingJadwalIds = new Set(existingJadwalSnap.docs.map((d) => d.id));
+
+    for (let i = 0; i < backup.jadwal_ujian.length; i += 100) {
+      const chunk = backup.jadwal_ujian.slice(i, i + 100);
+      const batch = writeBatch(db);
+      let ops = 0;
+      for (const j of chunk) {
+        const id = String(j.id || '').trim();
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) continue;
+        const cleanToken = String(j.token || '')
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9]/g, '');
+        const token = cleanToken.length === 6 ? cleanToken : generateExamToken6();
+        const status: StatusJadwal =
+          j.status === 'aktif' || j.status === 'selesai' ? j.status : 'nonaktif';
+
+        const commonPayload = {
+          nama_ujian: String(j.nama_ujian || 'Ujian Madrasah').trim().slice(0, 160),
+          mapel: String(j.mapel || 'Umum').trim().slice(0, 120),
+          kelas_target: String(j.kelas_target || 'SEMUA').trim().slice(0, 64),
+          token,
+          durasi_menit: Math.max(5, Math.min(360, Math.floor(Number(j.durasi_menit) || 90))),
+          acak_soal: j.acak_soal ? 1 : 0,
+          acak_opsi: j.acak_opsi ? 1 : 0,
+          status,
+          jumlah_soal: Math.max(0, Math.min(200, Math.floor(Number(j.jumlah_soal) || 0))),
+          updatedAt: serverTimestamp(),
+        };
+
+        if (existingJadwalIds.has(id)) {
+          batch.update(doc(db, 'jadwal_ujian', id), commonPayload);
+        } else {
+          batch.set(doc(db, 'jadwal_ujian', id), {
+            ...commonPayload,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        batch.set(doc(db, 'token_lookup', token), {
+          jadwalId: id,
+          status,
+          updatedAt: serverTimestamp(),
+        });
+        restoredJadwalIds.add(id);
+        summary.jadwalRestored++;
+        ops++;
+      }
+      if (ops > 0) {
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, 'jadwal_ujian');
+        }
+      }
+    }
+  }
+
+  // 5. Restore Bank Soal in size-safe batches (max 15 items OR ~2.5 MB per batch for base64 images)
+  if (backup.bank_soal.length > 0) {
+    report('Memeriksa bank soal yang sudah ada…');
+    const existingSoalSnap = await getDocs(collection(db, 'bank_soal'));
+    const existingSoalIdUjian = new Map<string, string>();
+    existingSoalSnap.docs.forEach((d) => {
+      existingSoalIdUjian.set(d.id, String(d.data().id_ujian || ''));
+    });
+
+    let batch = writeBatch(db);
+    let batchCount = 0;
+    let batchBytes = 0;
+
+    const flushBatch = async () => {
+      if (batchCount === 0) return;
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'bank_soal');
+      }
+      batch = writeBatch(db);
+      batchCount = 0;
+      batchBytes = 0;
+    };
+
+    for (let idx = 0; idx < backup.bank_soal.length; idx++) {
+      const s = backup.bank_soal[idx];
+      const id = String(s.id || '').trim();
+      const idUjian = String(s.id_ujian || '').trim();
+      const konten = String(s.konten_html || '').trim().slice(0, 50000);
+      if (
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(id) ||
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(idUjian) ||
+        !konten
+      ) {
+        continue;
+      }
+
+      const tipe: TipeSoal =
+        s.tipe_soal === 'PGK' ||
+        s.tipe_soal === 'BS' ||
+        s.tipe_soal === 'MENJODOHKAN' ||
+        s.tipe_soal === 'URAIAN'
+          ? s.tipe_soal
+          : 'PG';
+      const gambar = String(s.gambar_url || '').slice(0, 450000);
+      const itemBytes = konten.length + gambar.length + (s.opsi_json?.length || 0) + 1024;
+
+      if (batchCount >= 15 || batchBytes + itemBytes > 2_500_000) {
+        await flushBatch();
+      }
+
+      const mutableFields = {
+        nomor: Math.max(1, Math.min(500, Math.floor(Number(s.nomor) || 1))),
+        tipe_soal: tipe,
+        konten_html: konten,
+        gambar_url: gambar,
+        opsi: wrapOpsiMap(s.opsi_json),
+        kunci: wrapKunciMap(tipe, s.kunci_json),
+        bobot: Math.max(0.5, Math.min(100, Number(s.bobot) || 2)),
+        updatedAt: serverTimestamp(),
+      };
+
+      const existingOwnerJadwal = existingSoalIdUjian.get(id);
+      if (existingOwnerJadwal && existingOwnerJadwal === idUjian) {
+        batch.update(doc(db, 'bank_soal', id), mutableFields);
+      } else {
+        const targetId = existingOwnerJadwal ? generateDocId('soal') : id;
+        batch.set(doc(db, 'bank_soal', targetId), {
+          id_ujian: idUjian,
+          ...mutableFields,
+        });
+      }
+
+      restoredJadwalIds.add(idUjian);
+      batchCount++;
+      batchBytes += itemBytes;
+      summary.soalRestored++;
+
+      if (summary.soalRestored % 10 === 0 || idx === backup.bank_soal.length - 1) {
+        report(`Memulihkan bank soal (${summary.soalRestored}/${backup.bank_soal.length})…`);
+      }
+    }
+    await flushBatch();
+  }
+
+  // 6. Rebuild paket_soal_publik for every restored schedule
+  const jadwalIdsArr = Array.from(restoredJadwalIds);
+  for (let i = 0; i < jadwalIdsArr.length; i++) {
+    report(`Menyusun paket soal publik (${i + 1}/${jadwalIdsArr.length})…`);
+    await syncPaketSoalPublik(jadwalIdsArr[i]);
+  }
+
+  // 7. Optional: Restore Jawaban Siswa
+  if (options.includeJawaban && backup.jawaban_siswa.length > 0) {
+    report(`Memulihkan ${backup.jawaban_siswa.length} lembar jawaban siswa…`);
+    const existingJawSnap = await getDocs(collection(db, 'jawaban_siswa'));
+    const existingJawIds = new Set(existingJawSnap.docs.map((d) => d.id));
+
+    // Delete colliding attempt docs first so fresh create passes all field rules cleanly
+    const toDelete: string[] = [];
+    for (const att of backup.jawaban_siswa) {
+      const attemptId = `${att.id_ujian}_${att.nisn}`;
+      if (existingJawIds.has(attemptId)) toDelete.push(attemptId);
+    }
+    for (let i = 0; i < toDelete.length; i += 200) {
+      const delBatch = writeBatch(db);
+      for (const delId of toDelete.slice(i, i + 200)) {
+        delBatch.delete(doc(db, 'jawaban_siswa', delId));
+      }
+      await delBatch.commit();
+    }
+
+    for (let i = 0; i < backup.jawaban_siswa.length; i += 100) {
+      const chunk = backup.jawaban_siswa.slice(i, i + 100);
+      report(
+        `Menyimpan jawaban siswa (${Math.min(i + chunk.length, backup.jawaban_siswa.length)}/${backup.jawaban_siswa.length})…`
+      );
+      const batch = writeBatch(db);
+      let ops = 0;
+      for (const att of chunk) {
+        const idUjian = String(att.id_ujian || '').trim();
+        const nisn = String(att.nisn || '').trim();
+        const attemptId = `${idUjian}_${nisn}`;
+        if (
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(idUjian) ||
+          !/^[a-zA-Z0-9_-]{4,32}$/.test(nisn)
+        ) {
+          continue;
+        }
+        const statusUjian: StatusUjian =
+          att.status_ujian === 'terkunci' || att.status_ujian === 'selesai'
+            ? att.status_ujian
+            : 'berlangsung';
+        batch.set(doc(db, 'jawaban_siswa', attemptId), {
+          id_ujian: idUjian,
+          nisn,
+          nama: String(att.nama || 'Peserta').trim().slice(0, 120),
+          kelas: String(att.kelas || 'IX-A').trim().slice(0, 32),
+          ownerUid: '',
+          jawaban: stripUndefined(att.jawaban || {}),
+          ragu: stripUndefined(att.ragu || {}),
+          sisa_waktu_detik: Math.max(0, Math.min(86400, Math.floor(Number(att.sisa_waktu_detik) || 0))),
+          pelanggaran_tab: Math.max(0, Math.min(20, Math.floor(Number(att.pelanggaran_tab) || 0))),
+          status_ujian: statusUjian,
+          nilai_objektif: Math.max(0, Math.min(100, Number(att.nilai_objektif) || 0)),
+          skor_uraian: stripUndefined(att.skor_uraian || {}),
+          nilai_akhir: Math.max(0, Math.min(100, Number(att.nilai_akhir) || 0)),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        summary.jawabanRestored++;
+        ops++;
+      }
+      if (ops > 0) {
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, 'jawaban_siswa');
+        }
+      }
+    }
+  }
+
+  report('Pemulihan selesai!');
+  return summary;
 }

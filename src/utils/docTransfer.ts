@@ -91,7 +91,7 @@ export function downloadTemplateSoalExcel() {
   ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Template_Soal_CBT');
-  XLSX.writeFile(wb, 'Template_Bank_Soal_MTsN3Bombana.xlsx');
+  XLSX.writeFile(wb, 'Template_Bank_Soal_MTs_Nurul_Jamil_Bombana.xlsx');
 }
 
 export async function parseSoalFromExcel(file: File): Promise<Partial<BankSoal>[]> {
@@ -267,7 +267,7 @@ export function downloadTemplateSoalWord() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'Template_Bank_Soal_MTsN3Bombana.doc';
+  a.download = 'Template_Bank_Soal_MTs_Nurul_Jamil_Bombana.doc';
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -276,10 +276,19 @@ export function parseSoalFromPlainText(rawText: string): Partial<BankSoal>[] {
   const normalized = rawText.replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
 
-  // Split either by [SOAL] tag or by numbered lines like "1. " at start of block
-  const blocks = normalized.includes('[SOAL]')
-    ? normalized.split(/\[SOAL\]/i).map((b) => b.trim()).filter(Boolean)
-    : normalized.split(/\n(?=\d+\.\s)/).map((b) => b.trim()).filter(Boolean);
+  // Split either by [SOAL] tag (ignoring any document header before the first [SOAL]) or by numbered lines
+  const firstSoalIdx = normalized.search(/\[SOAL\]/i);
+  const blocks =
+    firstSoalIdx >= 0
+      ? normalized
+          .slice(firstSoalIdx)
+          .split(/\[SOAL\]/i)
+          .map((b) => b.trim())
+          .filter(Boolean)
+      : normalized
+          .split(/\n(?=\d+\.\s)/)
+          .map((b) => b.trim())
+          .filter(Boolean);
 
   const parsed: Partial<BankSoal>[] = [];
 
@@ -300,6 +309,13 @@ export function parseSoalFromPlainText(rawText: string): Partial<BankSoal>[] {
     const responMatch: { id: string; teks: string }[] = [];
 
     for (const line of lines) {
+      if (
+        /^\(Nomor Urut Asli\s*:/i.test(line) ||
+        /\(Kelas\s+.+,\s+\d+\s+Soal,\s+Token:/i.test(line) ||
+        /^Belum ada butir soal pada jadwal ini\.?$/i.test(line)
+      ) {
+        continue;
+      }
       const tipeMatch = /^TIPE\s*:\s*(PGK|PG|BS|MENJODOHKAN|URAIAN)/i.exec(line);
       if (tipeMatch) {
         tipe = tipeMatch[1].toUpperCase() as TipeSoal;
@@ -432,7 +448,7 @@ export function downloadTemplatePesertaExcel() {
   ws['!cols'] = [{ wch: 16 }, { wch: 28 }, { wch: 12 }, { wch: 14 }];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Template_Peserta');
-  XLSX.writeFile(wb, 'Template_Peserta_MTsN3Bombana.xlsx');
+  XLSX.writeFile(wb, 'Template_Peserta_MTs_Nurul_Jamil_Bombana.xlsx');
 }
 
 export async function parsePesertaFromExcel(file: File): Promise<Partial<UserSiswa>[]> {
@@ -532,4 +548,208 @@ export function exportAnalisisButirExcel(
   XLSX.utils.book_append_sheet(wb, ws, 'Analisis_Butir');
   const safeName = `${madrasahName}_${jadwal.mapel}`.replace(/[^a-zA-Z0-9_-]+/g, '_');
   XLSX.writeFile(wb, `Analisis_Butir_${safeName}.xlsx`);
+}
+
+// ============================================================================
+// 6. EKSPOR BANK SOAL KE MICROSOFT WORD (.doc) — SIAP CETAK & IMPOR ULANG
+// ============================================================================
+function escapeHtmlWord(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function htmlToCleanInlineText(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>\s*<p[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function safeParseWordJson<T>(raw: string | undefined | null, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function renderSingleSoalWordHtml(soal: BankSoal): string {
+  const questionText = htmlToCleanInlineText(soal.konten_html || '');
+  const questionLinesHtml = questionText
+    .split('\n')
+    .map((line, idx) => {
+      const escaped = escapeHtmlWord(line.trim());
+      return idx === 0 ? `<p>PERTANYAAN: ${escaped}</p>` : `<p>${escaped}</p>`;
+    })
+    .join('\n');
+
+  const imgHtml = soal.gambar_url
+    ? `<p><img src="${soal.gambar_url}" style="max-width:460px;height:auto;border:1px solid #cbd5e1;padding:4px;" alt="Gambar Soal ${soal.nomor}" /></p>`
+    : '';
+
+  let bodyHtml = '';
+
+  if (soal.tipe_soal === 'PG' || soal.tipe_soal === 'PGK') {
+    const opsi = safeParseWordJson<{ kode: string; teks: string }[]>(soal.opsi_json, []);
+    const opsiLines = opsi
+      .map((o) => `<p>${escapeHtmlWord(o.kode)}. ${escapeHtmlWord(o.teks)}</p>`)
+      .join('\n');
+    const kunciRaw =
+      soal.tipe_soal === 'PG'
+        ? String(safeParseWordJson(soal.kunci_json, 'A'))
+        : safeParseWordJson<string[]>(soal.kunci_json, []).join(', ');
+    bodyHtml = `${opsiLines}\n<p><strong>KUNCI: ${escapeHtmlWord(kunciRaw)}</strong></p>`;
+  } else if (soal.tipe_soal === 'BS') {
+    const list = safeParseWordJson<{ id: string; pernyataan: string }[]>(soal.opsi_json, []);
+    const kMap = safeParseWordJson<Record<string, string>>(soal.kunci_json, {});
+    bodyHtml = list
+      .map((item, idx) => {
+        const k = String(kMap[item.id] || 'B').toUpperCase().startsWith('B') ? 'B' : 'S';
+        return `<p>P${idx + 1}: ${escapeHtmlWord(item.pernyataan)} | ${k}</p>`;
+      })
+      .join('\n');
+  } else if (soal.tipe_soal === 'MENJODOHKAN') {
+    const parsed = safeParseWordJson<{
+      premis: { id: string; teks: string }[];
+      respon: { id: string; teks: string }[];
+    }>(soal.opsi_json, { premis: [], respon: [] });
+    const kMap = safeParseWordJson<Record<string, string>>(soal.kunci_json, {});
+
+    const premisHtml = parsed.premis
+      .map((p, i) => `<p>PREMIS ${i + 1}: ${escapeHtmlWord(p.teks)}</p>`)
+      .join('\n');
+    const responHtml = parsed.respon
+      .map((r, i) => `<p>RESPON ${i + 1}: ${escapeHtmlWord(r.teks)}</p>`)
+      .join('\n');
+
+    const pairs: string[] = [];
+    parsed.premis.forEach((p, pIdx) => {
+      const targetRespId = kMap[p.id];
+      const rIdx = parsed.respon.findIndex((r) => r.id === targetRespId);
+      if (rIdx >= 0) pairs.push(`${pIdx + 1}-${rIdx + 1}`);
+    });
+    bodyHtml = `${premisHtml}\n${responHtml}\n<p><strong>KUNCI: ${escapeHtmlWord(pairs.join(', '))}</strong></p>`;
+  } else {
+    const rubrik = String(safeParseWordJson(soal.kunci_json, ''));
+    bodyHtml = `<p><strong>KUNCI: ${escapeHtmlWord(rubrik)}</strong></p>`;
+  }
+
+  return `<div class="soal-box">
+<p class="tag">[SOAL]</p>
+<p class="meta">TIPE: ${soal.tipe_soal}</p>
+<p class="meta">BOBOT: ${soal.bobot}</p>
+<p class="nomor-note"><em>(Nomor Urut Asli: ${soal.nomor})</em></p>
+${questionLinesHtml}
+${imgHtml}
+${bodyHtml}
+</div>`;
+}
+
+function buildWordHtmlShell(title: string, bodyContent: string): string {
+  return `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office"
+      xmlns:w="urn:schemas-microsoft-com:office:word"
+      xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtmlWord(title)}</title>
+<style>
+  body { font-family: Calibri, "Traditional Arabic", Arial, sans-serif; font-size: 11pt; line-height: 1.5; color: #0f172a; }
+  h1 { font-size: 15pt; color: #059669; margin: 0 0 4px 0; }
+  h2 { font-size: 13pt; color: #0f172a; margin: 18px 0 8px 0; border-bottom: 1.5px solid #059669; padding-bottom: 4px; }
+  .header-box { border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px; }
+  .subtitle { font-size: 10pt; color: #475569; margin: 2px 0; }
+  .soal-box { border: 1px solid #cbd5e1; padding: 10px 14px; margin-bottom: 12px; page-break-inside: avoid; }
+  .soal-box p { margin: 3px 0; }
+  .tag { font-weight: bold; color: #059669; font-family: Consolas, monospace; }
+  .meta { font-family: Consolas, monospace; font-size: 10pt; color: #334155; }
+  .nomor-note { font-size: 9pt; color: #64748b; }
+</style>
+</head>
+<body>
+${bodyContent}
+</body>
+</html>`;
+}
+
+function triggerWordDownload(htmlDoc: string, filename: string) {
+  const blob = new Blob(['\ufeff', htmlDoc], { type: 'application/msword;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function exportBankSoalToWord(
+  jadwal: JadwalUjian,
+  soalList: BankSoal[],
+  madrasahName: string,
+  tahunAjaran = ''
+) {
+  const sorted = [...soalList].sort((a, b) => a.nomor - b.nomor);
+  const title = `Bank Soal ${jadwal.mapel} — ${madrasahName}`;
+  const headerHtml = `<div class="header-box">
+  <h1>${escapeHtmlWord(madrasahName)}</h1>
+  <p class="subtitle"><strong>${escapeHtmlWord(jadwal.nama_ujian)}</strong> · Mata Pelajaran: ${escapeHtmlWord(jadwal.mapel)} · Target Kelas: ${escapeHtmlWord(jadwal.kelas_target)}${tahunAjaran ? ` · Tahun Pelajaran ${escapeHtmlWord(tahunAjaran)}` : ''}</p>
+  <p class="subtitle">Jumlah Soal: ${sorted.length} butir · Durasi: ${jadwal.durasi_menit} menit · Format siap cetak Word &amp; siap impor ulang ke CBT (simpan sebagai .docx atau salin blok [SOAL]).</p>
+</div>`;
+
+  const itemsHtml = sorted.map((s) => renderSingleSoalWordHtml(s)).join('\n');
+  const htmlDoc = buildWordHtmlShell(title, `${headerHtml}\n${itemsHtml}`);
+  const safeName = `${madrasahName}_${jadwal.mapel}_${jadwal.kelas_target}`
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .slice(0, 80);
+  triggerWordDownload(htmlDoc, `Bank_Soal_${safeName}.doc`);
+}
+
+export function exportAllBankSoalToWord(
+  jadwalList: JadwalUjian[],
+  allSoalList: BankSoal[],
+  madrasahName: string,
+  tahunAjaran = ''
+) {
+  const byJadwal = new Map<string, BankSoal[]>();
+  for (const s of allSoalList) {
+    const arr = byJadwal.get(s.id_ujian) || [];
+    arr.push(s);
+    byJadwal.set(s.id_ujian, arr);
+  }
+
+  const title = `Cadangan Seluruh Bank Soal — ${madrasahName}`;
+  const headerHtml = `<div class="header-box">
+  <h1>Cadangan Seluruh Bank Soal — ${escapeHtmlWord(madrasahName)}</h1>
+  <p class="subtitle">Tahun Pelajaran ${escapeHtmlWord(tahunAjaran || '-')} · Total Jadwal: ${jadwalList.length} · Total Butir Soal: ${allSoalList.length} · Diekspor: ${escapeHtmlWord(new Date().toLocaleString('id-ID'))}</p>
+  <p class="subtitle">Dokumen ini dapat dibuka langsung di Microsoft Word, dicetak, atau diimpor ulang ke database CBT baru per mata pelajaran menggunakan blok [SOAL].</p>
+</div>`;
+
+  const sections = jadwalList
+    .map((j) => {
+      const list = (byJadwal.get(j.id) || []).sort((a, b) => a.nomor - b.nomor);
+      const sectionHeader = `<h2>${escapeHtmlWord(j.nama_ujian)} — ${escapeHtmlWord(j.mapel)} (Kelas ${escapeHtmlWord(j.kelas_target)}, ${list.length} Soal, Token: ${escapeHtmlWord(j.token)})</h2>`;
+      if (list.length === 0) {
+        return `${sectionHeader}<p><em>Belum ada butir soal pada jadwal ini.</em></p>`;
+      }
+      return `${sectionHeader}\n${list.map((s) => renderSingleSoalWordHtml(s)).join('\n')}`;
+    })
+    .join('\n');
+
+  const htmlDoc = buildWordHtmlShell(title, `${headerHtml}\n${sections}`);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const safeMadrasah = madrasahName.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40);
+  triggerWordDownload(htmlDoc, `Semua_Bank_Soal_${safeMadrasah}_${stamp}.doc`);
 }

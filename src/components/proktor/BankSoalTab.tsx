@@ -24,10 +24,11 @@ import {
   reorderBankSoal,
   updateBankSoal,
 } from '../../services/firestoreCbt';
-import type { BankSoal, JadwalUjian, TipeSoal } from '../../types/cbt';
+import type { BankSoal, JadwalUjian, PengaturanMadrasah, TipeSoal } from '../../types/cbt';
 import {
   downloadTemplateSoalExcel,
   downloadTemplateSoalWord,
+  exportBankSoalToWord,
   parseSoalFromExcel,
   parseSoalFromPlainText,
   parseSoalFromWordFile,
@@ -38,6 +39,7 @@ import { QuestionRenderer } from '../QuestionRenderer';
 
 interface BankSoalTabProps {
   jadwalList: JadwalUjian[];
+  pengaturan: PengaturanMadrasah;
   onRefreshJadwal: () => Promise<void>;
 }
 
@@ -58,7 +60,11 @@ function safeParse<T>(raw: string | undefined | null, fallback: T): T {
   }
 }
 
-export const BankSoalTab: React.FC<BankSoalTabProps> = ({ jadwalList, onRefreshJadwal }) => {
+export const BankSoalTab: React.FC<BankSoalTabProps> = ({
+  jadwalList,
+  pengaturan,
+  onRefreshJadwal,
+}) => {
   const [selectedJadwalId, setSelectedJadwalId] = useState(jadwalList[0]?.id || '');
   const [soalList, setSoalList] = useState<BankSoal[]>([]);
   const [loading, setLoading] = useState(false);
@@ -384,6 +390,27 @@ export const BankSoalTab: React.FC<BankSoalTabProps> = ({ jadwalList, onRefreshJ
           >
             <Upload className="h-4 w-4" />
             Impor Excel / Word
+          </button>
+          <button
+            type="button"
+            disabled={soalList.length === 0}
+            onClick={() => {
+              const currentJadwal = jadwalList.find((j) => j.id === selectedJadwalId);
+              if (!currentJadwal || soalList.length === 0) return;
+              exportBankSoalToWord(
+                currentJadwal,
+                soalList,
+                pengaturan.nama_madrasah,
+                pengaturan.tahun_ajaran
+              );
+              setMessage(
+                `Berhasil mengekspor ${soalList.length} soal (${currentJadwal.mapel}) ke Microsoft Word (.doc). File siap dicetak atau diimpor ulang.`
+              );
+            }}
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-45 whitespace-nowrap"
+          >
+            <FileText className="h-4 w-4" />
+            Ekspor ke Word
           </button>
           <button
             type="button"
